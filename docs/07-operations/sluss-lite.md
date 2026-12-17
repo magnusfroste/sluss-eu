@@ -1,0 +1,82 @@
+# Sluss-lite
+
+Sluss-lite is a second program built from the same core as Sluss. It serves the same API: the OpenAI and Anthropic wire formats, model discovery, the routing engine, provider health and the request history. Instead of the console it has four plain pages. It is made for a **host of agents**, such as an agent hotel, where the host is the identity and every guest agent needs a key and a model.
+
+| | Sluss (`cmd/router`) | Sluss-lite (`cmd/sluss-lite`) |
+|---|---|---|
+| API (`/v1/*`, `/v1/models`, `/healthz`, `/readyz`, `/version`) | yes | yes, the same code (`server.RegisterAPI`) |
+| Routing engine, provider adapters, health, fallbacks | yes | yes |
+| Policy | a pack (the hotel template uses `builtin:nis2-baseline`) | the built-in default, which passes an explicit model through; `ROUTER_POLICY_PATH` can still name a pack |
+| Sign-in | named users, roles, OIDC/Entra, break-glass | one admin key |
+| Keys | console page and key API | Keys page and the same key API |
+| Pages | the full console: dashboard, policy, compliance, audit, models, providers, rollout, chat, manual, MCP | providers, keys, usage, health |
+| Audit | hash-chained, exportable, verifiable | the log only |
+| NIS2/DORA reports, incident export, GDPR erasure | yes | no |
+
+## Running it
+
+Both programs are in the same image. `SLUSS_EDITION` picks which one runs:
+
+```bash
+docker run -p 8080:8080 -v sluss-lite-data:/data \
+  -e SLUSS_EDITION=lite \
+  -e SLUSS_ADMIN_KEY=<a long random secret> \
+  -e LITEIT_API_KEY=<the provider's key> \
+  ghcr.io/magnusfroste/sluss-eu:<version>
+```
+
+`docker run IMAGE lite` does the same as `SLUSS_EDITION=lite`. The default is `full`, so an existing deployment keeps running the router. Outside Docker, build it with `go build ./cmd/sluss-lite`.
+
+| Setting | |
+|---|---|
+| `SLUSS_ADMIN_KEY` | Required, at least 16 characters. Opens the pages and the key API. It may also call models, so the operator can try one. |
+| `ROUTER_DATA_DIR` | Required; the image sets `/data`. Keys (as hashes), providers, models and the request history live in SQLite there. |
+| `ROUTER_ADDR` | Listen address, default `:8080`. |
+| `ROUTER_POLICY_PATH` | Empty by default: the built-in pass-through policy. Set a pack such as `builtin:pii-local` to make Sluss-lite block or reroute personal data. |
+| `ROUTER_RETENTION_DAYS` | How long the request history is kept. |
+| `<KEY_ENV>` | Each provider's key, under the variable named on its row on the Providers page. |
+
+## The pages
+
+Every page asks for the admin key. A browser asks for it as a password; any user name works. A script sends it as `Authorization: Bearer`.
+
+- **Providers.** Add an OpenAI-compatible endpoint (a name, its address, and the name of the variable holding its key). Mark a provider *local* if it runs on your own hardware, so a policy that keeps personal data local lets it through. Remove a provider together with its models. A provider's model count opens its own model list (`<address>/models`), where each model is one click away from being routable. Changes apply at once, with no restart.
+- **Keys.** Make a key for a guest. The guest's name becomes the key's tenant, which usage is counted by. A guest key can call models and nothing else. Revoke a key and it stops working at once.
+- **Usage.** Requests and cost per guest and per model. Only who, which model, tokens and cost are kept, never what was asked.
+- **Health.** The version, recent success per provider, open circuits, and whether each provider's key is set.
+
+## Keys from a host
+
+A host that sets up guests mints their keys over the same API as full Sluss:
+
+```bash
+curl -X POST http://sluss-lite:8080/router/keys/mint \
+  -H "Authorization: Bearer $SLUSS_ADMIN_KEY" \
+  -d '{"tenant_id":"magnus"}'
+# → 201 {"key_id":"…","key":"tk_…","tenant_id":"magnus","role":"user","scopes":["chat:completions"],…}
+
+curl -X DELETE http://sluss-lite:8080/router/keys/<key_id> -H "Authorization: Bearer $SLUSS_ADMIN_KEY"
+curl http://sluss-lite:8080/router/keys/data -H "Authorization: Bearer $SLUSS_ADMIN_KEY"
+```
+
+`tenant_id` is the guest's name. If the request leaves out the role, scopes or project, Sluss-lite fills in `user`, `["chat:completions"]` and `agents`. Without these defaults an empty role and scope set would make an unrestricted key. The key is shown once; only its hash is stored.
+
+## Naming models, and the `auto` clash
+
+An agent asks for a model by its **id**, which is the provider's name and the model's name joined with a dash, as Sluss writes ids:
+
+| Provider | Model at the provider | The agent sends |
+|---|---|---|
+| `liteit` | `qwen38-27b` | `liteit-qwen38-27b` |
+| `liteit` | `auto` | `liteit-auto` |
+| `openrouter` | `anthropic/claude-sonnet-4.5` | `openrouter-anthropic-claude-sonnet-4-5` |
+
+The provider's own model name also works (`qwen38-27b`) as long as only one provider has a model by that name. The prefixed id is never ambiguous, so hosts should configure agents with it.
+
+**`auto` is the exception.** To Sluss, a bare `auto` means *let Sluss choose*: it goes to Sluss's own routing, which picks among every model in the roster by task and health. That is not the same as a provider's model called `auto`, such as liteit's router model. To use the provider's `auto`, send `liteit-auto`. A host that wants every guest on one provider's router should configure `liteit-auto`, not `auto`.
+
+## Open questions
+
+- **A provider's key lives in the environment.** Sluss never stores provider keys in its database, so a provider added on the page routes only once its key variable is set in the container, which means a redeploy. On a host that injects provider keys into the container, this happens on the next deploy.
+- **Cost is zero until a price is set.** Models added from a provider's list have no price, so Usage counts requests and tokens but shows no cost. Setting prices is not on the lite pages.
+- **Tier.** Every model added on the page is `balanced`. That matters only for a bare `auto`, where Sluss's routing picks by tier.

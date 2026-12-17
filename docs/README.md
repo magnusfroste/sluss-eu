@@ -20,7 +20,7 @@ When a feature ships, the manual says how to use it; `docs/` says how it is buil
 | `02-adr/` | Architecture decisions and their reasons |
 | `03-backlog/`, `05-issues/` | Epics and issues — the backlog as shipped; `05-issues/issue-index.md` is the overview |
 | `06-engineering/` | References, including the policy DSL |
-| `07-operations/` | Deploying and running: [self-host with Docker](07-operations/self-host-docker.md), runbook, metrics, release checklist |
+| `07-operations/` | Deploying and running: [self-host with Docker](07-operations/self-host-docker.md), [Sluss-lite](07-operations/sluss-lite.md) for a host of agents, runbook, metrics, release checklist |
 | `agents/` | Conventions for coding agents working in this repository |
 
 ## For agents

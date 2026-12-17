@@ -12,6 +12,7 @@ MCP_BIN := $(BIN_DIR)/mcp
 
 build:
 	$(GO) build -o $(ROUTER_BIN) ./cmd/router
+	$(GO) build -o $(BIN_DIR)/sluss-lite ./cmd/sluss-lite
 	$(GO) build -o $(MOCK_BIN) ./cmd/mock-provider
 	$(GO) build -o $(WORKER_BIN) ./cmd/worker
 	$(GO) build -o $(CTL_BIN) ./cmd/routerctl
