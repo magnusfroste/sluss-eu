@@ -184,45 +184,29 @@ type Config struct {
 	Profile string
 }
 
+// New returns the full Sluss handler: the API every edition serves
+// (RegisterAPI) and the console on top of it.
 func New(cfg Config) http.Handler {
 	mux := http.NewServeMux()
+	chat := RegisterAPI(mux, cfg)
+	registerConsole(mux, cfg, chat)
+	return Wrap(mux, cfg.Logger)
+}
 
-	// Public landing page + SEO/AEO surface at the bare root. Everything
-	// operational stays behind the dashboard gate; this is the only crawlable
-	// page. favicon/robots/sitemap/llms are public too.
-	// Regime profile (ISSUE-094): explicit ROUTER_PROFILE wins, else derived from
-	// the active policy pack — flavours the public label and the control report.
-	activePolicyVersion := ""
-	if cfg.PolicyCache != nil {
-		if p, ok := cfg.PolicyCache.Active(policy.Scope{}); ok {
-			activePolicyVersion = p.Version()
-		}
-	}
-	prof := regime.Resolve(cfg.Profile, activePolicyVersion)
-	landingOpts := LandingOptions{PublicURL: cfg.PublicURL, ProfileLabel: prof.LandingLbl}
-	mux.HandleFunc("GET /{$}", LandingHandler(landingOpts))
-	// Public "Connect" catalog — how to point clients/agents/IDEs at the router.
-	mux.HandleFunc("GET /connect", ConnectHandler(landingOpts))
-	mux.HandleFunc("GET /favicon.svg", FaviconHandler())
-	mux.HandleFunc("GET /favicon.ico", FaviconICOHandler())
-	mux.HandleFunc("GET /robots.txt", RobotsHandler(landingOpts))
+// Wrap adds the middleware every Sluss handler runs behind: security
+// headers, a request id and the request log.
+func Wrap(h http.Handler, logger *slog.Logger) http.Handler {
+	return middleware.SecurityHeaders(middleware.RequestID(middleware.Logger(logger)(h)))
+}
 
+// RegisterAPI mounts the data plane on mux: health and version, the OpenAI
+// and Anthropic wire formats, model discovery, the decision dry-run and
+// outcome feedback. These are what a client or an agent talks to, and every
+// edition of Sluss serves them the same way; the console (or Sluss-lite's
+// pages) is mounted beside them. It returns the chat handler, which the
+// console's demo chat delegates to.
+func RegisterAPI(mux *http.ServeMux, cfg Config) http.Handler {
 	mux.HandleFunc("GET /healthz", HealthzHandler())
-	// The manual (ISSUE-133): public product instructions with this
-	// instance's address filled in; raw Markdown at /manual/<page>.md.
-	// A signed-in admin reads it inside the console frame (ISSUE-146);
-	// manualAuth is set below once the session store exists.
-	var manualAuth *AdminAuth
-	manualPage := ManualHandler(ManualOptions{PublicURL: cfg.PublicURL, Logger: cfg.Logger})
-	manualH := func(w http.ResponseWriter, r *http.Request) {
-		if manualAuth != nil {
-			manualAuth.Optional(manualPage)(w, r)
-			return
-		}
-		manualPage(w, r)
-	}
-	mux.HandleFunc("GET /manual", manualH)
-	mux.HandleFunc("GET /manual/{page}", manualH)
 	mux.HandleFunc("GET /readyz", ReadyzHandler(cfg.Readiness...))
 
 	// Which build runs, with no secret in it: what a deploy check or an
@@ -286,6 +270,51 @@ func New(cfg Config) http.Handler {
 		mux.Handle("POST /router/outcomes",
 			auth.Middleware(cfg.KeyStore)(auth.RequireScope(auth.ScopeRouterOutcomes)(outcome)))
 	}
+
+	return chat
+}
+
+// registerConsole mounts the full Sluss console beside the API: the public
+// landing page and manual, the admin gate (named users, OIDC, break-glass),
+// the dashboard, policy, compliance and audit pages, keys, models, providers,
+// rollout, the demo chat and the MCP surface. chat is the handler
+// RegisterAPI mounted, which the demo chat delegates to.
+func registerConsole(mux *http.ServeMux, cfg Config, chat http.Handler) {
+	// Public landing page + SEO/AEO surface at the bare root. Everything
+	// operational stays behind the dashboard gate; this is the only crawlable
+	// page. favicon/robots/sitemap/llms are public too.
+	// Regime profile (ISSUE-094): explicit ROUTER_PROFILE wins, else derived from
+	// the active policy pack — flavours the public label and the control report.
+	activePolicyVersion := ""
+	if cfg.PolicyCache != nil {
+		if p, ok := cfg.PolicyCache.Active(policy.Scope{}); ok {
+			activePolicyVersion = p.Version()
+		}
+	}
+	prof := regime.Resolve(cfg.Profile, activePolicyVersion)
+	landingOpts := LandingOptions{PublicURL: cfg.PublicURL, ProfileLabel: prof.LandingLbl}
+	mux.HandleFunc("GET /{$}", LandingHandler(landingOpts))
+	// Public "Connect" catalog — how to point clients/agents/IDEs at the router.
+	mux.HandleFunc("GET /connect", ConnectHandler(landingOpts))
+	mux.HandleFunc("GET /favicon.svg", FaviconHandler())
+	mux.HandleFunc("GET /favicon.ico", FaviconICOHandler())
+	mux.HandleFunc("GET /robots.txt", RobotsHandler(landingOpts))
+
+	// The manual (ISSUE-133): public product instructions with this
+	// instance's address filled in; raw Markdown at /manual/<page>.md.
+	// A signed-in admin reads it inside the console frame (ISSUE-146);
+	// manualAuth is set below once the session store exists.
+	var manualAuth *AdminAuth
+	manualPage := ManualHandler(ManualOptions{PublicURL: cfg.PublicURL, Logger: cfg.Logger})
+	manualH := func(w http.ResponseWriter, r *http.Request) {
+		if manualAuth != nil {
+			manualAuth.Optional(manualPage)(w, r)
+			return
+		}
+		manualPage(w, r)
+	}
+	mux.HandleFunc("GET /manual", manualH)
+	mux.HandleFunc("GET /manual/{page}", manualH)
 
 	// Dashboard (no auth — read-only aggregated stats).
 	htmlH, dataH := DashboardHandler(DashboardOptions{
@@ -660,7 +689,6 @@ func New(cfg Config) http.Handler {
 		mux.Handle("/mcp", mcpAuth(cfg.KeyStore, cfg.DashboardPassword)(mcpSrv.HTTPHandler()))
 	}
 
-	return middleware.SecurityHeaders(middleware.RequestID(middleware.Logger(cfg.Logger)(mux)))
 }
 
 // adapterSource returns the live adapter accessor when roster hot-reload is
