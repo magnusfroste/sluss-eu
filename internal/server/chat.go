@@ -43,6 +43,14 @@ const firstTokenTimeoutMS = 10_000
 
 var firstTokenTimeout = firstTokenTimeoutMS * time.Millisecond
 
+// orderedPatience is how long a model in the operator's own order (engine
+// SetAutoOrder) gets from the request to its first token before the next is
+// tried. It counts from the request, so a provider that accepts the connection
+// and then says nothing is left too. It is longer than firstTokenTimeout
+// because an agent's long prompt can take a while to read. The last model in
+// the order has no limit: there is nothing to move on to.
+var orderedPatience = 60 * time.Second
+
 // reasoningTimeout is the raised per-request timeout for reasoning-capable
 // models: a long think (or a slow local GPU) must not be cut off by the
 // adapter's default 60s. Applied whether thinking is on or off — these models
@@ -119,6 +127,9 @@ type streamCandidate struct {
 	// raised timeout (set from the job after candidates are built).
 	enableThinking *bool
 	timeoutHint    time.Duration
+	// patience, when set, replaces firstTokenTimeout and counts from the
+	// request instead of from the response headers. Negative means no limit.
+	patience time.Duration
 }
 
 func ChatCompletionsHandler(p provider.Adapter, opts ...ChatOptions) http.HandlerFunc {
@@ -277,6 +288,12 @@ func ChatCompletionsHandler(p provider.Adapter, opts ...ChatOptions) http.Handle
 				for i := range candidates {
 					candidates[i].enableThinking, candidates[i].timeoutHint =
 						cfg.reasoningDirective(candidates[i].modelID, job)
+					if dec.Ordered {
+						candidates[i].patience = orderedPatience
+						if i == len(candidates)-1 {
+							candidates[i].patience = -1
+						}
+					}
 				}
 				if len(candidates) > 0 {
 					normalized.Model = candidates[0].providerModelID
@@ -323,7 +340,7 @@ func ChatCompletionsHandler(p provider.Adapter, opts ...ChatOptions) http.Handle
 					taskType:         string(job.TaskType),
 					estimatedCostUSD: dec.EstimatedCostUSD,
 				}
-				var lastErr error
+				var lastErr, clientErr error
 				for i, c := range buildCompleteCandidates(dec, adapters) {
 					attemptReq := normalized.Clone()
 					attemptReq.Model = c.providerModelID
@@ -366,14 +383,15 @@ func ChatCompletionsHandler(p provider.Adapter, opts ...ChatOptions) http.Handle
 						return
 					}
 					lastErr = err
+					clientErr = errorForClient(clientErr, err)
 					// The client is gone or the deadline passed: trying the next
 					// provider would only spend money on an answer nobody reads.
 					if r.Context().Err() != nil {
 						break
 					}
 				}
-				status, code := mapProviderError(lastErr)
-				writeError(w, status, code, lastErr.Error())
+				status, code := mapProviderError(clientErr)
+				writeError(w, status, code, clientErr.Error())
 				return
 			}
 			// Fall through if adapter not found.
@@ -483,11 +501,7 @@ func streamWithFallback(
 
 	recordStream := func(c streamCandidate, i int, firstTokenMs, durationMs int64, inputTokens, outputTokens int, err error, answerFlags ...string) {
 		if healthTracker != nil {
-			if err == nil {
-				healthTracker.RecordSuccess(c.providerID)
-			} else {
-				healthTracker.RecordFailure(c.providerID)
-			}
+			recordHealth(healthTracker, c.providerID, err)
 		}
 		if queue != nil {
 			code := ""
@@ -526,6 +540,7 @@ func streamWithFallback(
 		}
 	}
 
+	var clientErr error
 	for i, c := range candidates {
 		req := normalized.Clone()
 		req.Model = c.providerModelID
@@ -557,16 +572,36 @@ func streamWithFallback(
 			return meta.checkAnswer(answer.Text())
 		}
 
+		wait := firstTokenTimeout
+		var openLimit *time.Timer
+		if c.patience > 0 {
+			openLimit = time.AfterFunc(c.patience, cancelAttempt)
+		}
 		chunks, err := c.adapter.Stream(attemptCtx, req)
+		if openLimit != nil && !openLimit.Stop() {
+			err = fmt.Errorf("%w: no answer within %s", provider.ErrProviderTimeout, c.patience)
+		}
 		if err != nil {
 			cancelAttempt()
+			// The client hung up: the next provider would answer nobody, and
+			// this one is not to blame.
+			if r.Context().Err() != nil {
+				return
+			}
+			clientErr = errorForClient(clientErr, err)
 			logStreamAttempt(r, logger, c, i, "stream_open_error", err)
 			recordStream(c, i, 0, time.Since(attemptStart).Milliseconds(), 0, 0, err)
 			continue
 		}
+		switch {
+		case c.patience > 0:
+			wait = c.patience - time.Since(attemptStart)
+		case c.patience < 0:
+			wait = 24 * time.Hour // the client and the adapter's own timeout decide
+		}
 
 		// Wait for the first chunk within the first-token timeout.
-		timer := time.NewTimer(firstTokenTimeout)
+		timer := time.NewTimer(wait)
 		var firstChunk provider.StreamChunk
 		var gotFirst bool
 		select {
@@ -574,6 +609,7 @@ func streamWithFallback(
 			timer.Stop()
 			if !chanOk {
 				cancelAttempt()
+				clientErr = errorForClient(clientErr, fmt.Errorf("%w: the stream closed before its first token", provider.ErrStreamInterrupted))
 				logStreamAttempt(r, logger, c, i, "stream_channel_closed", nil)
 				recordStream(c, i, 0, time.Since(attemptStart).Milliseconds(), 0, 0, fmt.Errorf("channel closed"))
 				continue
@@ -582,6 +618,7 @@ func streamWithFallback(
 			gotFirst = true
 		case <-timer.C:
 			cancelAttempt()
+			clientErr = errorForClient(clientErr, fmt.Errorf("%w: no first token in time", provider.ErrProviderTimeout))
 			logStreamAttempt(r, logger, c, i, "first_token_timeout", nil)
 			recordStream(c, i, 0, time.Since(attemptStart).Milliseconds(), 0, 0, provider.ErrProviderTimeout)
 			continue
@@ -600,14 +637,15 @@ func streamWithFallback(
 
 		if firstChunk.Err != nil {
 			cancelAttempt()
+			clientErr = errorForClient(clientErr, firstChunk.Err)
 			if i+1 < len(candidates) {
 				logStreamAttempt(r, logger, c, i, "first_chunk_error", firstChunk.Err)
 				recordStream(c, i, firstTokenMs, time.Since(attemptStart).Milliseconds(), 0, 0, firstChunk.Err)
 				continue
 			}
 			recordStream(c, i, firstTokenMs, time.Since(attemptStart).Milliseconds(), 0, 0, firstChunk.Err)
-			status, code := mapProviderError(firstChunk.Err)
-			writeError(w, status, code, firstChunk.Err.Error())
+			status, code := mapProviderError(clientErr)
+			writeError(w, status, code, clientErr.Error())
 			return
 		}
 
@@ -680,8 +718,35 @@ func streamWithFallback(
 		return
 	}
 
-	// All candidates exhausted.
-	writeError(w, http.StatusBadGateway, "provider_error", "all streaming candidates failed or timed out")
+	// All candidates exhausted: say what went wrong, as the non-streaming path
+	// does, so an agent can tell a prompt that is too long from an outage.
+	if clientErr == nil {
+		clientErr = errors.New("no provider could be tried")
+	}
+	status, code := mapProviderError(clientErr)
+	writeError(w, status, code, "all streaming candidates failed or timed out: "+clientErr.Error())
+}
+
+// errorForClient picks the error a client should see when every model in the
+// chain failed: a rejected request before anything else, because the client can
+// do something about that one (shorten the prompt), otherwise the latest.
+func errorForClient(seen, err error) error {
+	if errors.Is(seen, provider.ErrProviderBadReq) {
+		return seen
+	}
+	return err
+}
+
+// recordHealth counts an attempt for or against a provider. A request the
+// provider rejected (400) says nothing about the provider: counting it would
+// let one agent's bad request rest a provider for everybody.
+func recordHealth(t *health.Tracker, providerID string, err error) {
+	switch {
+	case err == nil:
+		t.RecordSuccess(providerID)
+	case !errors.Is(err, provider.ErrProviderBadReq):
+		t.RecordFailure(providerID)
+	}
 }
 
 // streamChatCompletion is the legacy single-provider streaming path.
@@ -1139,11 +1204,7 @@ type attemptMeta struct {
 func (o *ChatOptions) recordAttempt(requestID, providerID, modelID string, attemptIdx int, resp *openai.ChatResponse, err error, durationMs, firstTokenMs int64, meta attemptMeta) {
 	success := err == nil
 	if o.HealthTracker != nil {
-		if success {
-			o.HealthTracker.RecordSuccess(providerID)
-		} else {
-			o.HealthTracker.RecordFailure(providerID)
-		}
+		recordHealth(o.HealthTracker, providerID, err)
 	}
 	// Bandit reward: 1 for a successful attempt, 0 otherwise. Lets the router
 	// learn per-(task, model) which model actually delivers, online.
@@ -1658,7 +1719,7 @@ const ActionRequestMasked = audit.Action("request.masked")
 // header, writes the audit entry and returns the masker that restores the
 // answer; nil when nothing was masked.
 func (o *ChatOptions) maskForCloud(r *http.Request, job *router.JobDescriptor, dec engine.RouteDecision, normalized *provider.NormalizedModelRequest, w http.ResponseWriter) *masking.Masker {
-	if !dec.Mask || normalized == nil || o.egressForModel(dec.SelectedModel) == "local" {
+	if !dec.Mask || normalized == nil || !o.reachesCloud(dec) {
 		return nil
 	}
 	m := masking.New()
@@ -1688,9 +1749,26 @@ func (o *ChatOptions) maskForCloud(r *http.Request, job *router.JobDescriptor, d
 	return m
 }
 
+// reachesCloud reports whether the answer will come from a model that is not
+// local. In the operator's own order it also looks at the models after the
+// first: a local one that is down is followed by whatever the operator put next.
+func (o *ChatOptions) reachesCloud(dec engine.RouteDecision) bool {
+	if o.egressForModel(dec.SelectedModel) != "local" {
+		return true
+	}
+	if dec.Ordered {
+		for _, fb := range dec.Fallbacks {
+			if o.egressForModel(fb.ModelID) != "local" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // maskPlan says, for the dry-run, what "mask and send" would replace.
 func (o *ChatOptions) maskPlan(dec engine.RouteDecision, messages []openai.Message) string {
-	if !dec.Mask || o.egressForModel(dec.SelectedModel) == "local" {
+	if !dec.Mask || !o.reachesCloud(dec) {
 		return ""
 	}
 	m := masking.New()

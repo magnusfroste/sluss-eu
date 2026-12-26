@@ -24,7 +24,7 @@ table{width:100%;border-collapse:collapse;margin:4px 0 8px}th,td{text-align:left
 th{color:var(--muted);font-weight:500;font-size:13px}td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 code{font:13px ui-monospace,SFMono-Regular,Menlo,monospace}.muted{color:var(--muted)}.warn{color:var(--warn)}.bad{color:var(--bad)}
 form.inline{display:inline}form.add{display:flex;flex-wrap:wrap;gap:8px;align-items:end}
-label{display:flex;flex-direction:column;font-size:13px;color:var(--muted)}input[type=text]{font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);min-width:200px}
+label{display:flex;flex-direction:column;font-size:13px;color:var(--muted)}input[type=text],select{font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);min-width:200px}
 button{font:inherit;padding:6px 12px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);cursor:pointer}button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
 .scroll{overflow-x:auto}.key{font:15px ui-monospace,monospace;padding:10px;border:1px solid var(--line);border-radius:6px;word-break:break-all;user-select:all}
 </style></head><body>
@@ -56,11 +56,19 @@ var pages = map[string]string{
 <label>Key variable<input type="text" name="key_env" placeholder="LITEIT_API_KEY"></label>
 <button class="primary">Add</button></form>
 <h2>Models agents can use</h2>
-<p class="lead">An agent sends the model's id. A bare <code>auto</code> lets Sluss choose among them.</p>
+<p class="lead">An agent sends the model's id, and gets that model or an error. To get another one when a provider is down, it sends <code>auto</code>.</p>
 <div class="scroll"><table><tr><th>Model id</th><th>Provider</th><th>At the provider</th><th></th></tr>
 {{range .Models}}<tr><td><code>{{.ID}}</code></td><td>{{.ProviderID}}</td><td><code>{{.ProviderModelID}}</code></td>
 <td><form class="inline" method="post" action="/models/delete"><input type="hidden" name="id" value="{{.ID}}"><button>Remove</button></form></td></tr>
 {{else}}<tr><td colspan="4" class="muted">None yet. Open a provider's model count to add its models.</td></tr>{{end}}</table></div>
+<h2>What <code>auto</code> tries</h2>
+{{if .Auto}}<p class="lead">From the top. When a model does not answer, the next one gets the request.</p>
+<div class="scroll"><table><tr><th class="num">Order</th><th>Model id</th><th>Provider</th><th>State</th><th></th></tr>
+{{range .Auto}}<tr><td class="num">{{.Place}}</td><td><code>{{.ID}}</code></td><td>{{.ProviderID}}</td>
+<td>{{if .Missing}}<span class="bad">not in the list above</span>{{else if .NoKey}}<span class="bad">no key, skipped</span>{{else if .Resting}}<span class="warn">failing, tried last for now</span>{{else}}<span class="muted">ready</span>{{end}}</td>
+<td>{{if gt .Place 1}}<form class="inline" method="post" action="/auto/up"><input type="hidden" name="id" value="{{.ID}}"><button aria-label="Move {{.ID}} up">Move up</button></form> {{end}}<form class="inline" method="post" action="/auto/remove"><input type="hidden" name="id" value="{{.ID}}"><button aria-label="Take {{.ID}} out of auto">Take out</button></form></td></tr>{{end}}</table></div>
+{{else}}<p class="lead">No order yet, so Sluss picks by its own scoring, which can miss. Add the models in the order they should be tried, usually one per provider.</p>{{end}}
+{{if .Rest}}<form class="add" method="post" action="/auto/add"><label>Add last<select name="id">{{range .Rest}}<option>{{.}}</option>{{end}}</select></label><button class="primary">Add to auto</button></form>{{end}}
 {{end}}{{template "bottom" .}}`,
 
 	"served": `{{template "top" .}}{{with .Data}}

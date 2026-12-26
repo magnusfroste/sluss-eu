@@ -10,6 +10,15 @@ ghcr.io/magnusfroste/sluss-eu:1.11     # the newest 1.11.x
 ghcr.io/magnusfroste/sluss-eu:latest   # main, for trying things out
 ```
 
+## Unreleased
+
+### Sluss-lite
+- **You decide what `auto` tries.** The Providers page has a list, *What `auto` tries*: the first model gets the request, and the next one when it does not answer. Without a list, `auto` works as before.
+
+### Routing
+- When every streaming attempt fails, the client gets the provider's error (429, 400, 504 …) instead of a general 502, as it already did without streaming. A 400 is shown before the others, because the client can act on it.
+- A request that a provider rejects as invalid (400) no longer counts against the provider's health, and neither does a client that hangs up on a streamed request before the provider has answered.
+
 ## v1.11.1 — 2026-11-11
 
 A release reaches the instance that follows `latest` with its version on it, and places named after people are not personal data.
