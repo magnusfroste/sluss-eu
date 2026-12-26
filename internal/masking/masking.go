@@ -155,21 +155,29 @@ func (m *Masker) contentParts(raw json.RawMessage) json.RawMessage {
 	return b
 }
 
-// anyValue masks every string inside a decoded JSON value.
+// anyValue returns a copy of a decoded JSON value with every string masked.
 func (m *Masker) anyValue(v any) any {
 	switch x := v.(type) {
 	case string:
 		return m.Text(x)
 	case map[string]any:
-		for k, val := range x {
-			x[k] = m.anyValue(val)
+		// In key order, so the placeholders are numbered the same every time.
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			keys = append(keys, k)
 		}
-		return x
+		sort.Strings(keys)
+		out := make(map[string]any, len(x))
+		for _, k := range keys {
+			out[k] = m.anyValue(x[k])
+		}
+		return out
 	case []any:
+		out := make([]any, len(x))
 		for i, val := range x {
-			x[i] = m.anyValue(val)
+			out[i] = m.anyValue(val)
 		}
-		return x
+		return out
 	}
 	return v
 }

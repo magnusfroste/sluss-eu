@@ -43,7 +43,7 @@ Av som standard. När `ROUTER_SECOND_OPINION_MODEL` pekar på en lokal rostermod
 
 ### Mask and send
 
-När en matchad regel säger `mask: true` och svaret kommer från en modell som inte är lokal ersätts personuppgifter och nycklar med platshållare före sändning och återställs i svaret.
+När en matchad regel säger `mask: true` ersätts personuppgifter och nycklar med platshållare i varje försök mot en modell som inte är lokal, även när den tar över efter en lokal, och återställs i svaret.
 
 ### Svarskontroll
 

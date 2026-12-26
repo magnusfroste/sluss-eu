@@ -171,6 +171,8 @@ func ChatCompletionsHandler(p provider.Adapter, opts ...ChatOptions) http.Handle
 		// policy and the decision cache, and may only add a class.
 		cfg.SecondOpinion.Apply(r.Context(), job, req.Messages)
 
+		var mask *maskSend // set when a matched rule says "mask and send"
+
 		// Routing engine path. One adapter-set read per request (ISSUE-115).
 		adapters := cfg.currentAdapters()
 		if cfg.Engine != nil && len(adapters) > 0 {
@@ -274,12 +276,11 @@ func ChatCompletionsHandler(p provider.Adapter, opts ...ChatOptions) http.Handle
 			setInspectorHeaders(w, job, dec)
 			setSensitivitySourceHeader(w, job, &req)
 
-			// Mask and send (ISSUE-151): before anything else touches the
-			// conversation (the context pipeline included), replace personal
-			// identifiers and secrets with placeholders when the answer will
-			// come from a model that is not local. The values stay in this
-			// request's memory and are put back in the answer.
-			masker := cfg.maskForCloud(r, job, dec, normalized, w)
+			// Mask and send (ISSUE-151): every attempt below asks mask what its
+			// model may see. A local model gets the question as it is; any other
+			// gets placeholders for personal identifiers and secrets, wherever in
+			// the chain it stands. The values are put back in its answer.
+			mask = cfg.newMaskSend(w, r, job, dec, normalized)
 
 			if req.Stream {
 				candidates := buildStreamCandidates(dec, adapters)
@@ -298,7 +299,7 @@ func ChatCompletionsHandler(p provider.Adapter, opts ...ChatOptions) http.Handle
 				if len(candidates) > 0 {
 					normalized.Model = candidates[0].providerModelID
 					streamWithFallback(w, r, candidates, normalized, cfg.Logger, cfg.HealthTracker, cfg.EventQueue, job.RequestID, attemptMeta{
-						masker:           masker,
+						mask:             mask,
 						tenantID:         job.TenantID,
 						projectID:        job.ProjectID,
 						taskType:         string(job.TaskType),
@@ -317,14 +318,39 @@ func ChatCompletionsHandler(p provider.Adapter, opts ...ChatOptions) http.Handle
 				normalized.Model = dec.ProviderModelID
 				normalized.EnableThinking, normalized.TimeoutHint =
 					cfg.reasoningDirective(dec.SelectedModel, job)
-				cfg.maybeRunContextPipeline(w, r, normalized, job, pol, req.Stream)
-				cfg.maybeRunPromptAdapter(r, normalized, dec.SelectedModel, dec.ProviderModelID)
+				// What a model is sent: the question as it is, or with placeholders.
+				// Masking comes before anything else touches the conversation, so
+				// the context pipeline and the prompt adapter run once on each
+				// version that is used, never on the original for a cloud model.
+				versions := map[bool]*provider.NormalizedModelRequest{}
+				requestFor := func(modelID string) (*provider.NormalizedModelRequest, *masking.Masker) {
+					masked := mask.needed(modelID)
+					v := versions[masked]
+					if v == nil {
+						v = normalized.Clone()
+						if masked {
+							v.Messages = mask.masked
+						}
+						cfg.maybeRunContextPipeline(w, r, v, job, pol, req.Stream)
+						cfg.maybeRunPromptAdapter(r, v, dec.SelectedModel, dec.ProviderModelID)
+						versions[masked] = v
+					}
+					if masked {
+						return v.Clone(), mask.sending(modelID)
+					}
+					return v.Clone(), nil
+				}
 
 				// Council mode: high-risk task classes deliberate across a panel
 				// instead of trusting a single model. Non-streaming only; falls
 				// through to the single-model path if a panel can't be formed.
-				if masker == nil && cfg.councilEnabled(job, req.Stream) {
-					if cfg.runCouncil(w, r, dec, normalized, job) {
+				// Not used when any member must get placeholders: every member is
+				// sent the same request.
+				if cfg.councilEnabled(job, req.Stream) {
+					panel := cfg.buildCouncilPanel(dec)
+					if len(panel) >= 2 && !mask.neededByAny(panel) {
+						panelReq, _ := requestFor(panel[0].ModelID)
+						cfg.runCouncil(w, r, dec, panel, panelReq, job)
 						return
 					}
 				}
@@ -342,7 +368,7 @@ func ChatCompletionsHandler(p provider.Adapter, opts ...ChatOptions) http.Handle
 				}
 				var lastErr, clientErr error
 				for i, c := range buildCompleteCandidates(dec, adapters) {
-					attemptReq := normalized.Clone()
+					attemptReq, masker := requestFor(c.modelID)
 					attemptReq.Model = c.providerModelID
 					attemptReq.EnableThinking, attemptReq.TimeoutHint = cfg.reasoningDirective(c.modelID, job)
 					start := time.Now()
@@ -397,9 +423,12 @@ func ChatCompletionsHandler(p provider.Adapter, opts ...ChatOptions) http.Handle
 			// Fall through if adapter not found.
 		}
 
-		// Legacy path: single provider, no routing.
+		// Legacy path: single provider, no routing. Also where a routed request
+		// ends up when its provider has no adapter, so a rule that masks still
+		// holds here.
+		masker := mask.applyDefault(normalized, p.Name())
 		if req.Stream {
-			streamChatCompletion(w, r, p, normalized, cfg.Logger)
+			streamChatCompletion(w, r, p, normalized, cfg.Logger, masker)
 			return
 		}
 		cfg.maybeRunContextPipeline(w, r, normalized, job, lookupPolicy(cfg.PolicyCache, job), req.Stream)
@@ -410,6 +439,7 @@ func ChatCompletionsHandler(p provider.Adapter, opts ...ChatOptions) http.Handle
 			writeError(w, status, code, err.Error())
 			return
 		}
+		restoreResponse(masker, resp)
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("X-Router-Selected-Model", resp.Model)
 		_ = json.NewEncoder(w).Encode(resp)
@@ -551,8 +581,8 @@ func streamWithFallback(
 		attemptCtx, cancelAttempt := context.WithCancel(r.Context())
 		var answer answercheck.Collector // the streamed text, checked once the stream ends (ISSUE-152)
 		var restorer *masking.Restorer
-		if meta.masker != nil {
-			restorer = meta.masker.NewRestorer()
+		if masker := meta.mask.apply(req, c.modelID); masker != nil {
+			restorer = masker.NewRestorer()
 		}
 		out := func(data []byte) []byte { return restoreChunk(restorer, data) }
 		flushRestored := func() {
@@ -749,8 +779,9 @@ func recordHealth(t *health.Tracker, providerID string, err error) {
 	}
 }
 
-// streamChatCompletion is the legacy single-provider streaming path.
-func streamChatCompletion(w http.ResponseWriter, r *http.Request, p provider.Adapter, normalized *provider.NormalizedModelRequest, logger *slog.Logger) {
+// streamChatCompletion is the legacy single-provider streaming path. masker,
+// when set, restores masked values in the answer.
+func streamChatCompletion(w http.ResponseWriter, r *http.Request, p provider.Adapter, normalized *provider.NormalizedModelRequest, logger *slog.Logger, masker *masking.Masker) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeError(w, http.StatusInternalServerError, "streaming_unavailable", "response writer does not support streaming")
@@ -779,6 +810,20 @@ func streamChatCompletion(w http.ResponseWriter, r *http.Request, p provider.Ada
 		w.Header().Set("X-Router-Selected-Model", normalized.Model)
 	}
 
+	var restorer *masking.Restorer
+	if masker != nil {
+		restorer = masker.NewRestorer()
+	}
+	flushRestored := func() {
+		if restorer == nil {
+			return
+		}
+		if rest := restorer.Flush(); rest != "" {
+			writeSSEData(w, restChunk(rest))
+			flusher.Flush()
+		}
+	}
+
 	firstChunkSent := false
 	var firstTokenMs int64
 	for chunk := range chunks {
@@ -800,6 +845,7 @@ func streamChatCompletion(w http.ResponseWriter, r *http.Request, p provider.Ada
 			w.Header().Set("X-Router-First-Token-Ms", strconv.FormatInt(firstTokenMs, 10))
 		}
 		if chunk.Done {
+			flushRestored()
 			writeSSEData(w, []byte("[DONE]"))
 			flusher.Flush()
 			logStreamResult(r, logger, p.Name(), normalized.Model, true, firstTokenMs, nil)
@@ -808,9 +854,10 @@ func streamChatCompletion(w http.ResponseWriter, r *http.Request, p provider.Ada
 		if len(chunk.Data) == 0 {
 			continue
 		}
-		writeSSEData(w, chunk.Data)
+		writeSSEData(w, restoreChunk(restorer, chunk.Data))
 		flusher.Flush()
 	}
+	flushRestored()
 	logStreamResult(r, logger, p.Name(), normalized.Model, firstChunkSent, firstTokenMs, nil)
 }
 
@@ -1180,9 +1227,9 @@ type attemptMeta struct {
 	// holds that the question did not (ISSUE-152). It also records the audit
 	// entry. Called after the answer has been sent, never before.
 	checkAnswer func(answer string) []string
-	// masker, when set, restores masked values in the streamed answer
-	// (ISSUE-151).
-	masker *masking.Masker
+	// mask, when set, decides for each streaming attempt whether its model gets
+	// placeholders (ISSUE-151), and gives the masker that restores the answer.
+	mask *maskSend
 	// answerFlags carries the non-streaming path's flags into the attempt
 	// event.
 	answerFlags      []string
@@ -1528,15 +1575,9 @@ func (o *ChatOptions) buildCouncilPanel(dec engine.RouteDecision) []council.Cand
 	return panel
 }
 
-// runCouncil executes the deliberation panel and writes the consensus answer.
-// It returns false (handled=false) when a panel of at least two distinct models
-// cannot be formed, so the caller falls through to the single-model path.
-func (o *ChatOptions) runCouncil(w http.ResponseWriter, r *http.Request, dec engine.RouteDecision, normalized *provider.NormalizedModelRequest, job *router.JobDescriptor) bool {
-	panel := o.buildCouncilPanel(dec)
-	if len(panel) < 2 {
-		return false // not enough diversity for a council — use the single model
-	}
-
+// runCouncil executes the deliberation panel, at least two distinct models,
+// and writes the consensus answer.
+func (o *ChatOptions) runCouncil(w http.ResponseWriter, r *http.Request, dec engine.RouteDecision, panel []council.Candidate, normalized *provider.NormalizedModelRequest, job *router.JobDescriptor) {
 	logger := o.Logger
 	if logger == nil {
 		logger = slog.Default()
@@ -1558,7 +1599,7 @@ func (o *ChatOptions) runCouncil(w http.ResponseWriter, r *http.Request, dec eng
 		// Every panel member failed — surface a gateway error like a normal
 		// exhausted fallback chain would.
 		writeError(w, http.StatusBadGateway, "provider_5xx", "all council members failed")
-		return true
+		return
 	}
 
 	winner := results[verdict.WinnerIndex]
@@ -1582,7 +1623,6 @@ func (o *ChatOptions) runCouncil(w http.ResponseWriter, r *http.Request, dec eng
 	o.setUsageHeaders(w, winner.Candidate.ModelID, winner.Candidate.ProviderID, winner.Response)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(winner.Response)
-	return true
 }
 
 // actualCostUSD prices real token usage against the selected model's registry
@@ -1709,73 +1749,6 @@ var answerFlagsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 	Help: "Answers that held a key or a personal identifier the question did not (ISSUE-152), by class.",
 }, []string{"classes"})
 
-// ActionRequestMasked records that a question was sent with placeholders in
-// place of personal identifiers or secrets (ISSUE-151). Types and counts only.
-const ActionRequestMasked = audit.Action("request.masked")
-
-// maskForCloud applies "mask and send" when a matched rule asks for it and
-// the answer will come from a model that is not local. It masks normalized in
-// place, adds the instruction that keeps placeholders intact, sets the
-// header, writes the audit entry and returns the masker that restores the
-// answer; nil when nothing was masked.
-func (o *ChatOptions) maskForCloud(r *http.Request, job *router.JobDescriptor, dec engine.RouteDecision, normalized *provider.NormalizedModelRequest, w http.ResponseWriter) *masking.Masker {
-	if !dec.Mask || normalized == nil || !o.reachesCloud(dec) {
-		return nil
-	}
-	m := masking.New()
-	masked := m.Messages(normalized.Messages)
-	if !m.Masked() {
-		return nil
-	}
-	normalized.Messages = append([]openai.Message{{Role: "system", Content: masking.Instruction}}, masked...)
-	summary := m.Summary()
-	w.Header().Set("X-Router-Masked", summary)
-	if o.Logger != nil {
-		o.Logger.InfoContext(r.Context(), "mask and send: values replaced before the cloud model",
-			"request_id", job.RequestID, "model", dec.SelectedModel, "masked", summary)
-	}
-	audit.Record(r.Context(), o.Auditor, audit.Entry{
-		Action:    ActionRequestMasked,
-		Actor:     AdminUserFromContext(r.Context()),
-		TenantID:  job.TenantID,
-		ProjectID: job.ProjectID,
-		RequestID: job.RequestID,
-		Target:    dec.SelectedModel,
-		Outcome:   "masked",
-		Reason:    "personal identifiers and secrets replaced with placeholders before a cloud model",
-		Detail:    map[string]string{"masked": summary},
-	})
-	maskedTotal.Inc()
-	return m
-}
-
-// reachesCloud reports whether the answer will come from a model that is not
-// local. In the operator's own order it also looks at the models after the
-// first: a local one that is down is followed by whatever the operator put next.
-func (o *ChatOptions) reachesCloud(dec engine.RouteDecision) bool {
-	if o.egressForModel(dec.SelectedModel) != "local" {
-		return true
-	}
-	if dec.Ordered {
-		for _, fb := range dec.Fallbacks {
-			if o.egressForModel(fb.ModelID) != "local" {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// maskPlan says, for the dry-run, what "mask and send" would replace.
-func (o *ChatOptions) maskPlan(dec engine.RouteDecision, messages []openai.Message) string {
-	if !dec.Mask || !o.reachesCloud(dec) {
-		return ""
-	}
-	m := masking.New()
-	_ = m.Messages(messages)
-	return m.Summary()
-}
-
 // restoreResponse puts masked values back into a non-streamed answer.
 func restoreResponse(m *masking.Masker, resp *openai.ChatResponse) {
 	if m == nil || resp == nil {
@@ -1826,8 +1799,3 @@ func restChunk(text string) []byte {
 		"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"content": text}}}})
 	return b
 }
-
-var maskedTotal = promauto.NewCounter(prometheus.CounterOpts{
-	Name: "router_masked_requests_total",
-	Help: "Questions sent to a cloud model with personal identifiers or secrets replaced by placeholders (ISSUE-151).",
-})

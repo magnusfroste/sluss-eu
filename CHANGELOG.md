@@ -12,6 +12,10 @@ ghcr.io/magnusfroste/sluss-eu:latest   # main, for trying things out
 
 ## Unreleased
 
+### Protection
+- **Mask and send now holds for every model that is tried, not only the first.** When a rule said *mask and send* and the first model was local, a cloud model that took over after it failed got the question with the personal identifiers in it. The council mode and the default provider (used when the chosen provider has no adapter) had the same fault. Now each attempt is judged by itself: a local model gets the question as it is, any other gets placeholders, and the values are put back in the answer, streamed or not. If you have a rule that masks and both local and cloud models, upgrade.
+- `X-Router-Masked` and the audit entry `request.masked` are written when placeholders are sent to a model, one audit entry for each such model, and the dry-run says when a cloud model may take over from a local one.
+
 ### Sluss-lite
 - **You decide what `auto` tries.** The Providers page has a list, *What `auto` tries*: the first model gets the request, and the next one when it does not answer. Without a list, `auto` works as before.
 

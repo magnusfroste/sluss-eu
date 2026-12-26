@@ -231,17 +231,21 @@ route:
   mask: true        # eller mask: {}
 ```
 
-När beslutet går till en modell som inte är taggad `local`/`on-prem`/
+När ett försök går till en modell som inte är taggad `local`/`on-prem`/
 `air-gapped` ersätts personuppgifter och hemligheter som detektorerna hittar
 säkert (personnummer, e-post, telefon, IBAN, kort, postadress, nycklar och
 tokens) med platshållare (`[EMAIL_1]`) innan frågan skickas, och värdena fylls
-i igen i svaret. Går beslutet till en lokal modell skickas frågan som den är.
+i igen i svaret. En lokal modell får frågan som den är. Det avgörs för varje
+försök i kedjan: faller en lokal modell och en molnmodell tar över får
+molnmodellen platshållare.
 
 `mask` lättar aldrig på något: en `block` eller en `constraints` från någon
 annan matchad regel gäller fortfarande, och den strängaste vinner. Namn i
 fritext maskeras inte. Värdena lever bara i minnet för förfrågan; auditkedjan
 (`request.masked`), headern `X-Router-Masked` och decision-skälen bär typer
-och antal, aldrig värden. Council-läget används inte för en maskerad fråga.
+och antal, aldrig värden. Auditkedjan får en post per modell som fått
+platshållare. Council-läget används inte när någon i panelen skulle behöva
+platshållare.
 
 ### 6.7 `reason`
 
