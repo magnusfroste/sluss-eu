@@ -125,7 +125,7 @@ func (o ProvidersOptions) buildProviderViews() []providerView {
 					continue
 				}
 				views = append(views, providerView{ID: c.ID, Name: c.Name, BaseURL: c.BaseURL, KeyEnv: c.KeyEnv,
-					KeySet: os.Getenv(c.KeyEnv) != "", Status: "pending", Deletable: true, Pending: true, Synced: c.ID == "openrouter",
+					KeySet: strings.TrimSpace(os.Getenv(c.KeyEnv)) != "", Status: "pending", Deletable: true, Pending: true, Synced: c.ID == "openrouter",
 					Tags: c.ComplianceTags})
 			}
 		}

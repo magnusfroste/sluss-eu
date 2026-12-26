@@ -192,7 +192,7 @@ func (o ModelsOptions) providerKeyPresence() map[string]bool {
 		return out
 	}
 	for _, p := range ps {
-		out[p.ID] = p.KeyEnv != "" && os.Getenv(p.KeyEnv) != ""
+		out[p.ID] = p.KeyEnv != "" && strings.TrimSpace(os.Getenv(p.KeyEnv)) != ""
 	}
 	return out
 }

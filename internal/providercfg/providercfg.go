@@ -226,7 +226,7 @@ func RegistryEntries(providers []Provider, models []Model) ([]registry.Provider,
 	keySet := map[string]bool{}
 	var provs []registry.Provider
 	for _, p := range providers {
-		keySet[p.ID] = p.KeyEnv == "" || os.Getenv(p.KeyEnv) != "" // no key variable = a keyless local server
+		keySet[p.ID] = p.KeyEnv == "" || strings.TrimSpace(os.Getenv(p.KeyEnv)) != "" // no key variable = a keyless local server
 		provs = append(provs, registry.Provider{
 			ID: p.ID, Name: p.Name, Status: registry.ProviderStatusActive,
 			BaseURL: p.BaseURL, AuthSecretRef: p.KeyEnv,

@@ -130,6 +130,12 @@ func TestRegistryEntriesKeyGating(t *testing.T) {
 		t.Errorf("pricing conversion wrong: %d", models[0].Cost.InputMicrosPerMillionToken)
 	}
 
+	// Only spaces is no key: the process makes no adapter for it.
+	t.Setenv("ZAI_API_KEY", "  ")
+	if _, models = RegistryEntries([]Provider{sampleProvider()}, []Model{sampleModel()}); models[0].Enabled {
+		t.Error("model should be disabled when the key is only spaces")
+	}
+
 	t.Setenv("ZAI_API_KEY", "secret")
 	_, models = RegistryEntries([]Provider{sampleProvider()}, []Model{sampleModel()})
 	if !models[0].Enabled {
