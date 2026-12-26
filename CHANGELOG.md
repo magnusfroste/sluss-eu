@@ -22,6 +22,7 @@ ghcr.io/magnusfroste/sluss-eu:latest   # main, for trying things out
 ### Routing
 - When every streaming attempt fails, the client gets the provider's error (429, 400, 504 …) instead of a general 502, as it already did without streaming. A 400 is shown before the others, because the client can act on it.
 - A request that a provider rejects as invalid (400) no longer counts against the provider's health, and neither does a client that hangs up on a streamed request before the provider has answered.
+- **The answer says who gave it and where the question went, also after a fallback.** When a local model failed and a cloud model answered, `X-Router-Egress` still said `local` and the chat showed *stayed local*. `X-Router-Selected-Provider` and `X-Router-Selected-Tags` now describe the model that answered. `X-Router-Egress` is `local` only when every model that was sent the question is local, council members included, so it says `cloud` when a cloud model failed and a local one answered. When the default provider answers because the chosen one has no adapter, the header is left out. The audit entry `response.flagged` names the model that answered, for streamed answers too.
 
 ## v1.11.1 — 2026-11-11
 

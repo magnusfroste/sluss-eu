@@ -283,6 +283,7 @@ func ChatCompletionsHandler(p provider.Adapter, opts ...ChatOptions) http.Handle
 			mask = cfg.newMaskSend(w, r, job, dec, normalized)
 
 			if req.Stream {
+				answering := dec.SelectedModel // whoever answers, set when the stream starts
 				candidates := buildStreamCandidates(dec, adapters)
 				// Reasoning-capable candidates get a per-candidate thinking
 				// directive (from requires_reasoning) and a raised timeout.
@@ -306,8 +307,13 @@ func ChatCompletionsHandler(p provider.Adapter, opts ...ChatOptions) http.Handle
 						estimatedCostUSD: dec.EstimatedCostUSD,
 						costFn:           cfg.actualCostUSD,
 						egressFn:         cfg.egressForModel,
+						sending:          func(modelID string, first bool) { cfg.setEgressHeader(w, modelID, first) },
+						answeredBy: func(modelID, providerID string) {
+							answering = modelID
+							cfg.setAnsweredByHeaders(w, modelID, providerID)
+						},
 						checkAnswer: func(answer string) []string {
-							return cfg.checkAnswer(r, job, req.Messages, dec.SelectedModel, answer)
+							return cfg.checkAnswer(r, job, req.Messages, answering, answer)
 						},
 					})
 					return
@@ -371,6 +377,7 @@ func ChatCompletionsHandler(p provider.Adapter, opts ...ChatOptions) http.Handle
 					attemptReq, masker := requestFor(c.modelID)
 					attemptReq.Model = c.providerModelID
 					attemptReq.EnableThinking, attemptReq.TimeoutHint = cfg.reasoningDirective(c.modelID, job)
+					cfg.setEgressHeader(w, c.modelID, i == 0)
 					start := time.Now()
 					resp, err := c.adapter.Complete(r.Context(), attemptReq)
 					durationMs := time.Since(start).Milliseconds()
@@ -387,10 +394,10 @@ func ChatCompletionsHandler(p provider.Adapter, opts ...ChatOptions) http.Handle
 					attemptMetaWithFlags.answerFlags = answerFlags
 					cfg.recordAttempt(job.RequestID, c.providerID, c.modelID, i, resp, err, durationMs, 0, attemptMetaWithFlags)
 					if err == nil {
+						cfg.setAnsweredByHeaders(w, c.modelID, c.providerID)
 						if i > 0 {
-							// The decision headers named the primary; the answer came
-							// from a fallback, and the headers must say who answered.
-							w.Header().Set("X-Router-Selected-Model", c.modelID)
+							// The answer came from a fallback: say so, and who the
+							// primary was.
 							w.Header().Set("X-Router-Fallback-Index", strconv.Itoa(i))
 							w.Header().Set("X-Router-Primary-Model", dec.SelectedModel)
 							if cfg.Logger != nil {
@@ -420,7 +427,11 @@ func ChatCompletionsHandler(p provider.Adapter, opts ...ChatOptions) http.Handle
 				writeError(w, status, code, clientErr.Error())
 				return
 			}
-			// Fall through if adapter not found.
+			// Fall through if adapter not found: the default provider answers, and
+			// nothing is known about where it runs.
+			w.Header().Del("X-Router-Egress")
+			w.Header().Del("X-Router-Selected-Tags")
+			w.Header().Set("X-Router-Selected-Provider", headerToken(p.Name()))
 		}
 
 		// Legacy path: single provider, no routing. Also where a routed request
@@ -607,6 +618,9 @@ func streamWithFallback(
 		if c.patience > 0 {
 			openLimit = time.AfterFunc(c.patience, cancelAttempt)
 		}
+		if meta.sending != nil {
+			meta.sending(c.modelID, i == 0)
+		}
 		chunks, err := c.adapter.Stream(attemptCtx, req)
 		if openLimit != nil && !openLimit.Stop() {
 			err = fmt.Errorf("%w: no answer within %s", provider.ErrProviderTimeout, c.patience)
@@ -684,6 +698,9 @@ func streamWithFallback(
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("Connection", "keep-alive")
 		w.Header().Set("X-Router-Selected-Model", c.modelID)
+		if meta.answeredBy != nil {
+			meta.answeredBy(c.modelID, c.providerID)
+		}
 		if i > 0 {
 			// The answer came from a fallback: say so, and who the primary was,
 			// so a client can show "fallback from X" (ISSUE-122).
@@ -1243,6 +1260,11 @@ type attemptMeta struct {
 	// egressFn classifies a model as "local"/"cloud" (ISSUE-116); used by the
 	// streaming path, which has no ChatOptions receiver.
 	egressFn func(modelID string) string
+	// sending and answeredBy, when set, write the headers that say where the
+	// question goes (before each streaming attempt) and which model answers
+	// (before the stream starts).
+	sending    func(modelID string, first bool)
+	answeredBy func(modelID, providerID string)
 }
 
 // recordAttempt updates the health tracker and enqueues an AttemptEvent. When
@@ -1316,20 +1338,43 @@ var localTags = map[string]bool{"local": true, "private": true, "on-prem": true,
 // headers are not UTF-8 safe (browsers decode them as Latin-1), so the reason is
 // a stable machine code and the client renders the localized sentence.
 //   - X-Router-Route-Reason: "" | "pii" | "pii:<type,type>" (types are ASCII).
-//   - X-Router-Selected-Tags: the selected model's compliance tags (ASCII).
-//   - X-Router-Egress: "local" when the selected model carries a local tag, so a
-//     client can say "data stayed in the house"; otherwise "cloud".
+//   - X-Router-Selected-Tags: the compliance tags of the model that answers
+//     (ASCII).
+//   - X-Router-Egress: "local" when every model that was sent the question
+//     carries a local tag, so a client can say "data stayed in the house";
+//     otherwise "cloud".
 func (o *ChatOptions) setRouteReasonHeaders(w http.ResponseWriter, job *router.JobDescriptor, dec engine.RouteDecision) {
 	if len(job.PIITypes) > 0 {
 		w.Header().Set("X-Router-Route-Reason", "pii:"+strings.Join(job.PIITypes, ","))
 	} else if job.Sensitivity == router.SensitivityPII {
 		w.Header().Set("X-Router-Route-Reason", "pii")
 	}
-	tags := o.selectedModelTags(dec.SelectedModel)
-	if len(tags) > 0 {
-		w.Header().Set("X-Router-Selected-Tags", strings.Join(tags, ", "))
+	o.setAnsweredByHeaders(w, dec.SelectedModel, dec.SelectedProvider)
+	o.setEgressHeader(w, dec.SelectedModel, true)
+}
+
+// setAnsweredByHeaders names the model that answers. The engine's choice is
+// written first; whoever answers in its place overwrites it.
+func (o *ChatOptions) setAnsweredByHeaders(w http.ResponseWriter, modelID, providerID string) {
+	h := w.Header()
+	h.Set("X-Router-Selected-Model", modelID)
+	h.Del("X-Router-Selected-Provider")
+	if providerID != "" {
+		h.Set("X-Router-Selected-Provider", headerToken(providerID))
 	}
-	w.Header().Set("X-Router-Egress", egressFromTags(tags))
+	h.Del("X-Router-Selected-Tags")
+	if tags := o.selectedModelTags(modelID); len(tags) > 0 {
+		h.Set("X-Router-Selected-Tags", strings.Join(tags, ", "))
+	}
+}
+
+// setEgressHeader says whether the question leaves the house, each time it is
+// sent to a model. Only the first may say "local": a local model that answers
+// after a cloud model failed does not bring the question back.
+func (o *ChatOptions) setEgressHeader(w http.ResponseWriter, modelID string, first bool) {
+	if egress := egressFromTags(o.selectedModelTags(modelID)); first || egress != "local" {
+		w.Header().Set("X-Router-Egress", egress)
+	}
 }
 
 // setInspectorHeaders adds what the chat inspector (ISSUE-145) shows beside an
@@ -1594,6 +1639,10 @@ func (o *ChatOptions) runCouncil(w http.ResponseWriter, r *http.Request, dec eng
 		})
 	}
 
+	// Every member is sent the question, whoever wins.
+	for i, c := range panel {
+		o.setEgressHeader(w, c.ModelID, i == 0)
+	}
 	results, verdict, ok := council.Run(r.Context(), panel, normalized, council.ConsensusJudge{}, record)
 	if !ok {
 		// Every panel member failed — surface a gateway error like a normal
@@ -1619,7 +1668,7 @@ func (o *ChatOptions) runCouncil(w http.ResponseWriter, r *http.Request, dec eng
 	w.Header().Set("X-Router-Council-Agreement", strconv.FormatFloat(verdict.Agreement, 'f', 2, 64))
 	w.Header().Set("X-Router-Council-Reason", verdict.Reason)
 	// The winner may differ from the primary routed model; reflect it.
-	w.Header().Set("X-Router-Selected-Model", winner.Candidate.ModelID)
+	o.setAnsweredByHeaders(w, winner.Candidate.ModelID, winner.Candidate.ProviderID)
 	o.setUsageHeaders(w, winner.Candidate.ModelID, winner.Candidate.ProviderID, winner.Response)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(winner.Response)
