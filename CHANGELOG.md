@@ -16,6 +16,13 @@ ghcr.io/magnusfroste/sluss-eu:latest   # main, for trying things out
 - **Mask and send now holds for every model that is tried, not only the first.** When a rule said *mask and send* and the first model was local, a cloud model that took over after it failed got the question with the personal identifiers in it. The council mode and the default provider (used when the chosen provider has no adapter) had the same fault. Now each attempt is judged by itself: a local model gets the question as it is, any other gets placeholders, and the values are put back in the answer, streamed or not. If you have a rule that masks and both local and cloud models, upgrade.
 - `X-Router-Masked` and the audit entry `request.masked` are written when placeholders are sent to a model, one audit entry for each such model, and the dry-run says when a cloud model may take over from a local one.
 
+### Sluss-lite
+- **You decide what `auto` tries.** The Providers page has a list, *What `auto` tries*: the first model gets the request, and the next one when it does not answer. Without a list, `auto` works as before.
+
+### Routing
+- When every streaming attempt fails, the client gets the provider's error (429, 400, 504 …) instead of a general 502, as it already did without streaming. A 400 is shown before the others, because the client can act on it.
+- A request that a provider rejects as invalid (400) no longer counts against the provider's health, and neither does a client that hangs up on a streamed request before the provider has answered.
+
 ## v1.11.1 — 2026-11-11
 
 A release reaches the instance that follows `latest` with its version on it, and places named after people are not personal data.

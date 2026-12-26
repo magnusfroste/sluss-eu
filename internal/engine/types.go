@@ -21,7 +21,10 @@ type RouteDecision struct {
 	Blocked          bool            `json:"blocked,omitempty"`
 	// Mask is set when a matched rule says "mask and send" (ISSUE-151). The
 	// chat path masks each attempt on a model that is not local.
-	Mask        bool   `json:"mask,omitempty"`
+	Mask bool `json:"mask,omitempty"`
+	// Ordered is set when the operator's own order (SetAutoOrder) made the
+	// route, not scoring: every fallback is one the operator put there.
+	Ordered     bool   `json:"ordered,omitempty"`
 	BlockCode   string `json:"block_code,omitempty"`
 	BlockReason string `json:"block_reason,omitempty"`
 	BlockStatus int    `json:"block_status,omitempty"`

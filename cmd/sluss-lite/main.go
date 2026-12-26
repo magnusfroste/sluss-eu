@@ -159,11 +159,14 @@ func newHandler(ctx context.Context, hs *history.Store, adminKey string, logger 
 	ret := retention.NewSettings(days, false)
 	hs.StartRetention(ctx, ret.RetentionDays(""), 24*time.Hour, logger)
 
+	eng := engine.New(store)
+	eng.SetAutoOrder(lite.LoadAutoOrder(hs))
+
 	mux := http.NewServeMux()
 	server.RegisterAPI(mux, server.Config{
 		Logger:          logger,
 		KeyStore:        keys,
-		Engine:          engine.New(store),
+		Engine:          eng,
 		Adapters:        a.Adapters,
 		RosterReloader:  reloader,
 		PolicyCache:     policyCache,
@@ -180,6 +183,7 @@ func newHandler(ctx context.Context, hs *history.Store, adminKey string, logger 
 	lite.Register(mux, lite.Options{
 		Logger: logger, AdminKey: adminKey, History: hs, KeyManager: keyManager,
 		Health: healthTracker, Reloader: reloader, Version: buildinfo.Release(),
+		SetAutoOrder: eng.SetAutoOrder,
 	})
 
 	return server.Wrap(mux, logger), nil

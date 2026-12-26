@@ -36,6 +36,9 @@ type Engine struct {
 	// (low-confidence) classifications are routed at a raised minimum tier so an
 	// incident never silently downgrades ambiguous traffic to cheap models.
 	conservative atomic.Bool
+	// autoOrder, when not empty, is the operator's own list of model IDs for a
+	// request that names no model. See SetAutoOrder.
+	autoOrder atomic.Pointer[[]string]
 	// Quality is an optional measured quality source (evals/outcomes). When set,
 	// it overrides the registry's static quality priors in scoring so routing
 	// prefers the cheapest model measured "good enough" per task class. Nil =
@@ -138,23 +141,16 @@ func (e *Engine) Decide(
 		return decidePinned(eval.Route.Force.Model, "policy force.model", job, eval, snap)
 	}
 
+	// The operator's own order replaces scoring.
+	if order := e.AutoOrder(); len(order) > 0 {
+		return decideOrdered(order, job, pol, eval, snap, health)
+	}
+
 	// Filter candidates.
 	filterRes := FilterCandidates(job, eval.Route, snap, health, streaming)
 	if len(filterRes.Candidates) == 0 {
-		// A residency/compliance requirement that leaves no compliant provider is
-		// a first-class, audited policy block (403) — not a generic gateway error
-		// — so the audit chain, blocked count, and compliance report reflect it
-		// (ISSUE-084). Any other empty result stays a no_route.
 		if filterRes.ResidencyExcluded {
-			reason := "no provider satisfies the required data-residency/compliance tags"
-			return RouteDecision{
-				Blocked:         true,
-				BlockCode:       residencyBlockCode,
-				BlockReason:     reason,
-				BlockStatus:     403,
-				DecisionReasons: append(append(append(eval.Explanations, reason), filterRes.ResidencyReasons...), otherExclusions(filterRes)...),
-				PolicyVersion:   eval.PolicyVersion,
-			}, ErrBlocked
+			return residencyBlock(eval, filterRes)
 		}
 		return RouteDecision{}, fmt.Errorf("%w: no models pass filters (task=%s risk=%s streaming=%v excluded=%d)",
 			ErrNoRoute, job.TaskType, job.RiskLevel, streaming, len(filterRes.Excluded))
@@ -184,6 +180,22 @@ func (e *Engine) Decide(
 		EstimatedCostUSD: costUSD,
 		Mask:             eval.Route.Mask,
 	}, nil
+}
+
+// residencyBlock is the decision when a residency/compliance requirement
+// leaves no compliant provider: a first-class, audited policy block (403), not
+// a generic gateway error, so the audit chain, blocked count and compliance
+// report reflect it (ISSUE-084). Any other empty result stays a no_route.
+func residencyBlock(eval policy.Evaluation, res FilterResult) (RouteDecision, error) {
+	reason := "no provider satisfies the required data-residency/compliance tags"
+	return RouteDecision{
+		Blocked:         true,
+		BlockCode:       residencyBlockCode,
+		BlockReason:     reason,
+		BlockStatus:     403,
+		DecisionReasons: append(append(append(eval.Explanations, reason), res.ResidencyReasons...), otherExclusions(res)...),
+		PolicyVersion:   eval.PolicyVersion,
+	}, ErrBlocked
 }
 
 func decideDisabled(job *router.JobDescriptor, pol *policy.CompiledPolicy, snap *registry.Snapshot) (RouteDecision, error) {
