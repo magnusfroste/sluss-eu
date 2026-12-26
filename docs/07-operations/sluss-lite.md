@@ -41,6 +41,7 @@ docker run -p 8080:8080 -v sluss-lite-data:/data \
 Every page asks for the admin key. A browser asks for it as a password; any user name works. A script sends it as `Authorization: Bearer`.
 
 - **Providers.** Add an OpenAI-compatible endpoint (a name, its address, and the name of the variable holding its key). Mark a provider *local* if it runs on your own hardware, so a policy that keeps personal data local lets it through. Remove a provider together with its models. A provider's model count opens its own model list (`<address>/models`), where each model is one click away from being routable. Changes apply at once, with no restart.
+  The order that a bare `auto` follows is set here too; see [below](#the-order-auto-follows).
 - **Keys.** Make a key for a guest. The guest's name becomes the key's tenant, which usage is counted by. A guest key can call models and nothing else. Revoke a key and it stops working at once.
 - **Usage.** Requests and cost per guest and per model. Only who, which model, tokens and cost are kept, never what was asked.
 - **Health.** The version, recent success per provider, open circuits, and whether each provider's key is set.
@@ -73,10 +74,22 @@ An agent asks for a model by its **id**, which is the provider's name and the mo
 
 The provider's own model name also works (`qwen38-27b`) as long as only one provider has a model by that name. The prefixed id is never ambiguous, so hosts should configure agents with it.
 
-**`auto` is the exception.** To Sluss, a bare `auto` means *let Sluss choose*: it goes to Sluss's own routing, which picks among every model in the roster by task and health. That is not the same as a provider's model called `auto`, such as liteit's router model. To use the provider's `auto`, send `liteit-auto`. A host that wants every guest on one provider's router should configure `liteit-auto`, not `auto`.
+**`auto` is the exception.** To Sluss, a bare `auto` means *let Sluss choose*: it follows the order on the Providers page, or Sluss's own scoring when there is none. That is not the same as a provider's model called `auto`, such as liteit's router model. To use the provider's `auto`, send `liteit-auto`. A host that wants every guest on one provider's router should configure `liteit-auto`, not `auto`.
+
+## The order `auto` follows
+
+An agent that names a model gets that model or an error; Sluss-lite never swaps it for another. An agent that sends `auto` gets the first model under *What `auto` tries* on the Providers page. When that one does not answer, the next gets the request, through the whole list. One model per provider is usually right, with the outside provider last.
+
+- **When it moves on.** On any error from the provider, a refused connection, or no first token within 60 seconds of the request. The last model in the list has no such limit. Once the first token is sent the answer is not moved. A request that does not stream is only bound by the provider timeout of ten minutes, because a long answer cannot be told from a silent provider.
+- **A provider that keeps failing** (five times in a row) is tried last for 30 seconds, then first again.
+- **A prompt too long for one model** (a 400) goes on to the next. If every model fails and one of them answered 400, the agent gets the 400, so it can shorten the conversation. A 400 does not count against a provider's health.
+- **A policy still decides what is allowed.** A model the policy denies is skipped, and a request that may only go to a local model is blocked when the list has none.
+- **What a model can do is not checked.** Put only models that read images in the list if the agents send images.
+
+With an empty list `auto` uses the scoring in full Sluss. That is a poor fit here: every model added on the page has the same level, so ties fall in alphabetical order, at most three models are tried, and a question that calls for a premium model or for vision finds none.
 
 ## Open questions
 
 - **A provider's key lives in the environment.** Sluss never stores provider keys in its database, so a provider added on the page routes only once its key variable is set in the container, which means a redeploy. On a host that injects provider keys into the container, this happens on the next deploy.
 - **Cost is zero until a price is set.** Models added from a provider's list have no price, so Usage counts requests and tokens but shows no cost. Setting prices is not on the lite pages.
-- **Tier.** Every model added on the page is `balanced`. That matters only for a bare `auto`, where Sluss's routing picks by tier.
+- **Tier.** Every model added on the page is `balanced`. That matters only for a bare `auto` with no order set, where Sluss's scoring picks by tier.

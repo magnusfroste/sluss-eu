@@ -44,6 +44,8 @@ type Options struct {
 	Health     *health.Tracker
 	Reloader   *server.RosterReloader
 	Version    string
+	// SetAutoOrder applies the order a bare "auto" follows (engine.SetAutoOrder).
+	SetAutoOrder func(modelIDs []string)
 	// Getenv reads a provider's key from the environment (os.Getenv when nil).
 	Getenv func(string) string
 	// Client fetches a provider's own model list (a 10 s client when nil).
@@ -79,6 +81,9 @@ func Register(mux *http.ServeMux, o Options) {
 	mux.Handle("GET /providers/served", g(o.servedPage))
 	mux.Handle("POST /models", g(o.modelAdd))
 	mux.Handle("POST /models/delete", g(o.modelDelete))
+	mux.Handle("POST /auto/add", g(o.autoAdd))
+	mux.Handle("POST /auto/up", g(o.autoUp))
+	mux.Handle("POST /auto/remove", g(o.autoRemove))
 	mux.Handle("GET /keys", g(o.keysPage))
 	mux.Handle("POST /keys", g(o.keyMint))
 	mux.Handle("POST /keys/revoke", g(o.keyRevoke))
@@ -207,7 +212,8 @@ func (o *Options) providersPage(w http.ResponseWriter, r *http.Request) {
 		rows = append(rows, provRow{Provider: p, KeyPresent: p.KeyEnv == "" || o.getenv(p.KeyEnv) != "",
 			Local: hasTag(p.ComplianceTags, LocalTag), Models: n})
 	}
-	render(w, "providers", map[string]any{"Providers": rows, "Models": models, "Notice": r.URL.Query().Get("notice")})
+	auto, rest := o.autoRows(provs, models)
+	render(w, "providers", map[string]any{"Providers": rows, "Models": models, "Auto": auto, "Rest": rest, "Notice": r.URL.Query().Get("notice")})
 }
 
 func (o *Options) providerAdd(w http.ResponseWriter, r *http.Request) {
@@ -241,6 +247,7 @@ func (o *Options) providerDelete(w http.ResponseWriter, r *http.Request) {
 	for _, m := range models {
 		if m.ProviderID == id {
 			_ = o.History.DeleteRosterModel(m.ID)
+			_ = o.dropFromAuto(m.ID)
 		}
 	}
 	if err := o.History.DeleteRosterProvider(id); err != nil {
@@ -376,6 +383,7 @@ func (o *Options) modelDelete(w http.ResponseWriter, r *http.Request) {
 		back(w, r, "/providers", "could not delete: "+err.Error())
 		return
 	}
+	_ = o.dropFromAuto(id)
 	o.afterChange(w, r, "/providers", "Model "+id+" removed.")
 }
 
