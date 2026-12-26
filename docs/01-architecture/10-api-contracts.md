@@ -52,7 +52,7 @@ x-router-overhead-ms: 47
 x-router-egress: cloud
 ```
 
-`x-router-selected-*` beskriver modellen som svarade, även när en reserv tog över. `x-router-egress` är `local` bara när alla modeller som fått frågan är lokala; har en molnmodell fått den och fallit är värdet `cloud` även om en lokal svarade. Headern saknas när standardleverantören svarar för att den valda saknar adapter.
+`x-router-selected-*` beskriver modellen som svarade, även när en reserv tog över. `x-router-egress` är `local` bara när alla modeller som fått frågan är lokala; har en molnmodell fått den och fallit är värdet `cloud` även om en lokal svarade. Kan ingen tillåten modell nås blir svaret `no_route` (502) och headrarna saknas: inget har skickats.
 
 ## Router decision endpoint
 

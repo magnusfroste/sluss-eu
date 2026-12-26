@@ -255,26 +255,6 @@ func TestMaskSendPerAttempt(t *testing.T) {
 	}
 }
 
-// A chosen provider without an adapter hands the request to the default
-// provider, which is not known to be local.
-func TestMaskSendDefaultProvider(t *testing.T) {
-	bothWays(t, func(t *testing.T, stream bool) {
-		s := newMaskSetup(t, "own", nil, func(o *ChatOptions) {
-			o.Adapters = map[string]provider.Adapter{"other": &echoAdapter{name: "other"}}
-		})
-		rec := postChat(t, s.h, askMask(stream))
-		if got := maskAnswer(t, rec, stream); got != "Sent to "+maskMail+"." {
-			t.Errorf("answer = %q", got)
-		}
-		if len(s.far.got) != 1 || strings.Contains(s.far.got[0], maskMail) {
-			t.Errorf("the default provider got %v", s.far.got)
-		}
-		if rec.Header().Get("X-Router-Masked") != "email:1" || s.masked() != "far" {
-			t.Errorf("header %q, audit %q", rec.Header().Get("X-Router-Masked"), s.masked())
-		}
-	})
-}
-
 // The council sends one request to all its members at once, so it is only for
 // a question that no member needs masked.
 func TestMaskSendCouncil(t *testing.T) {

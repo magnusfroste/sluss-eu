@@ -171,8 +171,6 @@ func ChatCompletionsHandler(p provider.Adapter, opts ...ChatOptions) http.Handle
 		// policy and the decision cache, and may only add a class.
 		cfg.SecondOpinion.Apply(r.Context(), job, req.Messages)
 
-		var mask *maskSend // set when a matched rule says "mask and send"
-
 		// Routing engine path. One adapter-set read per request (ISSUE-115).
 		adapters := cfg.currentAdapters()
 		if cfg.Engine != nil && len(adapters) > 0 {
@@ -211,7 +209,9 @@ func ChatCompletionsHandler(p provider.Adapter, opts ...ChatOptions) http.Handle
 			health := cfg.healthSnapshot()
 			if cacheable {
 				cacheKey = decisioncache.Key(&req, job, policyVersion(pol), cfg.RegistryVersion)
-				if cached, ok := cfg.DecisionCache.Get(cacheKey); ok {
+				// A roster reload may have taken the provider away since the
+				// decision was made: then it is made again.
+				if cached, ok := cfg.DecisionCache.Get(cacheKey); ok && adapters[cached.SelectedProvider] != nil {
 					dec, cacheHit = cached, true
 				}
 			}
@@ -280,7 +280,12 @@ func ChatCompletionsHandler(p provider.Adapter, opts ...ChatOptions) http.Handle
 			// model may see. A local model gets the question as it is; any other
 			// gets placeholders for personal identifiers and secrets, wherever in
 			// the chain it stands. The values are put back in its answer.
-			mask = cfg.newMaskSend(w, r, job, dec, normalized)
+			mask := cfg.newMaskSend(w, r, job, dec, normalized)
+
+			if _, ok := adapters[dec.SelectedProvider]; !ok && cfg.Logger != nil {
+				cfg.Logger.WarnContext(r.Context(), "the chosen provider has no adapter: no key in this process, or a roster reload under way",
+					"request_id", job.RequestID, "model", dec.SelectedModel, "provider", dec.SelectedProvider)
+			}
 
 			if req.Stream {
 				answering := dec.SelectedModel // whoever answers, set when the stream starts
@@ -320,7 +325,7 @@ func ChatCompletionsHandler(p provider.Adapter, opts ...ChatOptions) http.Handle
 				}
 			}
 
-			if adapter, ok := adapters[dec.SelectedProvider]; ok {
+			if chain := buildCompleteCandidates(dec, adapters); len(chain) > 0 {
 				normalized.Model = dec.ProviderModelID
 				normalized.EnableThinking, normalized.TimeoutHint =
 					cfg.reasoningDirective(dec.SelectedModel, job)
@@ -365,7 +370,6 @@ func ChatCompletionsHandler(p provider.Adapter, opts ...ChatOptions) http.Handle
 				// engine allowed under policy (ISSUE-113). Until now only the
 				// streaming path did this; a non-streaming 429/5xx on the primary
 				// went straight to the client even though the chain existed.
-				_ = adapter
 				meta := attemptMeta{
 					tenantID:         job.TenantID,
 					projectID:        job.ProjectID,
@@ -373,7 +377,7 @@ func ChatCompletionsHandler(p provider.Adapter, opts ...ChatOptions) http.Handle
 					estimatedCostUSD: dec.EstimatedCostUSD,
 				}
 				var lastErr, clientErr error
-				for i, c := range buildCompleteCandidates(dec, adapters) {
+				for i, c := range chain {
 					attemptReq, masker := requestFor(c.modelID)
 					attemptReq.Model = c.providerModelID
 					attemptReq.EnableThinking, attemptReq.TimeoutHint = cfg.reasoningDirective(c.modelID, job)
@@ -427,19 +431,26 @@ func ChatCompletionsHandler(p provider.Adapter, opts ...ChatOptions) http.Handle
 				writeError(w, status, code, clientErr.Error())
 				return
 			}
-			// Fall through if adapter not found: the default provider answers, and
-			// nothing is known about where it runs.
-			w.Header().Del("X-Router-Egress")
-			w.Header().Del("X-Router-Selected-Tags")
-			w.Header().Set("X-Router-Selected-Provider", headerToken(p.Name()))
+
+			// No model the policy allows can be reached. The default provider is
+			// not an answer: the policy was never asked about it, so a question
+			// that must stay local could leave the house. Nothing was sent, so
+			// no header may name a model or say where the question went.
+			for _, name := range []string{"X-Router-Selected-Model", "X-Router-Selected-Provider", "X-Router-Selected-Tags", "X-Router-Egress"} {
+				w.Header().Del(name)
+			}
+			writeError(w, http.StatusBadGateway, "no_route",
+				"the chosen model's provider is not connected, and no other allowed model is")
+			return
 		}
 
-		// Legacy path: single provider, no routing. Also where a routed request
-		// ends up when its provider has no adapter, so a rule that masks still
-		// holds here.
-		masker := mask.applyDefault(normalized, p.Name())
+		// Legacy path: single provider, no routing.
+		if p == nil {
+			writeError(w, http.StatusBadGateway, "no_route", "no model provider is connected yet")
+			return
+		}
 		if req.Stream {
-			streamChatCompletion(w, r, p, normalized, cfg.Logger, masker)
+			streamChatCompletion(w, r, p, normalized, cfg.Logger)
 			return
 		}
 		cfg.maybeRunContextPipeline(w, r, normalized, job, lookupPolicy(cfg.PolicyCache, job), req.Stream)
@@ -450,7 +461,6 @@ func ChatCompletionsHandler(p provider.Adapter, opts ...ChatOptions) http.Handle
 			writeError(w, status, code, err.Error())
 			return
 		}
-		restoreResponse(masker, resp)
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("X-Router-Selected-Model", resp.Model)
 		_ = json.NewEncoder(w).Encode(resp)
@@ -796,9 +806,8 @@ func recordHealth(t *health.Tracker, providerID string, err error) {
 	}
 }
 
-// streamChatCompletion is the legacy single-provider streaming path. masker,
-// when set, restores masked values in the answer.
-func streamChatCompletion(w http.ResponseWriter, r *http.Request, p provider.Adapter, normalized *provider.NormalizedModelRequest, logger *slog.Logger, masker *masking.Masker) {
+// streamChatCompletion is the legacy single-provider streaming path.
+func streamChatCompletion(w http.ResponseWriter, r *http.Request, p provider.Adapter, normalized *provider.NormalizedModelRequest, logger *slog.Logger) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeError(w, http.StatusInternalServerError, "streaming_unavailable", "response writer does not support streaming")
@@ -827,20 +836,6 @@ func streamChatCompletion(w http.ResponseWriter, r *http.Request, p provider.Ada
 		w.Header().Set("X-Router-Selected-Model", normalized.Model)
 	}
 
-	var restorer *masking.Restorer
-	if masker != nil {
-		restorer = masker.NewRestorer()
-	}
-	flushRestored := func() {
-		if restorer == nil {
-			return
-		}
-		if rest := restorer.Flush(); rest != "" {
-			writeSSEData(w, restChunk(rest))
-			flusher.Flush()
-		}
-	}
-
 	firstChunkSent := false
 	var firstTokenMs int64
 	for chunk := range chunks {
@@ -862,7 +857,6 @@ func streamChatCompletion(w http.ResponseWriter, r *http.Request, p provider.Ada
 			w.Header().Set("X-Router-First-Token-Ms", strconv.FormatInt(firstTokenMs, 10))
 		}
 		if chunk.Done {
-			flushRestored()
 			writeSSEData(w, []byte("[DONE]"))
 			flusher.Flush()
 			logStreamResult(r, logger, p.Name(), normalized.Model, true, firstTokenMs, nil)
@@ -871,10 +865,9 @@ func streamChatCompletion(w http.ResponseWriter, r *http.Request, p provider.Ada
 		if len(chunk.Data) == 0 {
 			continue
 		}
-		writeSSEData(w, restoreChunk(restorer, chunk.Data))
+		writeSSEData(w, chunk.Data)
 		flusher.Flush()
 	}
-	flushRestored()
 	logStreamResult(r, logger, p.Name(), normalized.Model, firstChunkSent, firstTokenMs, nil)
 }
 

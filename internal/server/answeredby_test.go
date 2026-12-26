@@ -148,15 +148,6 @@ func TestHeadersAfterACouncil(t *testing.T) {
 	}
 }
 
-// Nothing is known about where the default provider runs, so nothing is said.
-func TestHeadersFromTheDefaultProvider(t *testing.T) {
-	h, _, _, _ := answeredBySetup(t, nil, []string{"own"}, func(o *ChatOptions) {
-		o.Adapters = map[string]provider.Adapter{"other": &sayAdapter{name: "other"}}
-	})
-	rec := postChat(t, h, openai.ChatRequest{Model: "auto", Messages: []openai.Message{{Role: "user", Content: "hello"}}})
-	wantHeaders(t, rec.Header(), "default", "default", "", "")
-}
-
 // A flagged answer is recorded against the model that gave it.
 func TestFlaggedAnswerNamesTheModelThatAnswered(t *testing.T) {
 	for way, stream := range map[string]bool{"complete": false, "stream": true} {

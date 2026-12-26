@@ -108,17 +108,6 @@ func (m *maskSend) apply(req *provider.NormalizedModelRequest, modelID string) *
 	return m.sending(modelID)
 }
 
-// applyDefault is apply for the default provider, used when no adapter is
-// registered for the chosen one. Where it runs is not known, so it counts as
-// not local.
-func (m *maskSend) applyDefault(req *provider.NormalizedModelRequest, providerName string) *masking.Masker {
-	if m == nil || !m.values() {
-		return nil
-	}
-	req.Messages = m.masked
-	return m.sending(providerName)
-}
-
 // neededByAny reports whether any member of a council panel must get
 // placeholders.
 func (m *maskSend) neededByAny(panel []council.Candidate) bool {
