@@ -67,6 +67,9 @@ func TestMaskMessagesEveryRoleContentPartsAndToolCalls(t *testing.T) {
 	if in[0].Content != "my number is 811218-2392" {
 		t.Fatal("the original messages must not be changed")
 	}
+	if b, _ := json.Marshal(in[3]); !strings.Contains(string(b), "anna.svensson@example.com") {
+		t.Fatalf("the original tool call must not be changed: %s", b)
+	}
 }
 
 func TestRestorerHandlesSplitPlaceholders(t *testing.T) {

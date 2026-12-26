@@ -86,7 +86,7 @@ Routern väljer:
 
 ### 5b. Mask and send
 
-Har en matchad regel `mask: true` och svaret kommer från en modell som inte är lokal ersätts personuppgifter och nycklar i hela konversationen med platshållare innan något annat rör den (även före kontextpipelinen). Värdena finns bara i minnet för förfrågan. Auditposten `request.masked` har typer och antal.
+Har en matchad regel `mask: true` avgörs det för varje försök i kedjan vad modellen får se: en lokal modell får frågan som den är, och för en modell som inte är lokal ersätts personuppgifter och nycklar i hela konversationen med platshållare innan något annat rör den (även före kontextpipelinen). Värdena finns bara i minnet för förfrågan. Auditposten `request.masked` har typer och antal, en post per modell som fått platshållare.
 
 ### 6. Execution
 

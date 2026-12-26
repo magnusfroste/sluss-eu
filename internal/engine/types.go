@@ -20,7 +20,7 @@ type RouteDecision struct {
 	EstimatedCostUSD float64         `json:"estimated_cost_usd"`
 	Blocked          bool            `json:"blocked,omitempty"`
 	// Mask is set when a matched rule says "mask and send" (ISSUE-151). The
-	// chat path masks only when the answering model is not local.
+	// chat path masks each attempt on a model that is not local.
 	Mask        bool   `json:"mask,omitempty"`
 	BlockCode   string `json:"block_code,omitempty"`
 	BlockReason string `json:"block_reason,omitempty"`
