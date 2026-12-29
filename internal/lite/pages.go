@@ -18,7 +18,7 @@ const layout = `{{define "top"}}<!doctype html>
 header{display:flex;flex-wrap:wrap;gap:4px 20px;align-items:baseline;padding:14px 16px;border-bottom:1px solid var(--line)}
 header b{font-size:17px}nav a{margin-right:14px;color:var(--fg);text-decoration:none}nav a.on{color:var(--accent);font-weight:600}
 main{max-width:960px;margin:0 auto;padding:16px}h1{font-size:20px;margin:8px 0 4px}h2{font-size:16px;margin:24px 0 8px}
-p.lead{color:var(--muted);margin:0 0 16px}.notice{border-left:3px solid var(--accent);padding:6px 10px;margin:0 0 16px}
+p.lead{color:var(--muted);margin:0 0 16px}.notice.warn{border-color:var(--warn)}.notice{border-left:3px solid var(--accent);padding:6px 10px;margin:0 0 16px}
 .error{border-left:3px solid var(--bad);padding:6px 10px;margin:0 0 16px}
 table{width:100%;border-collapse:collapse;margin:4px 0 8px}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
 th{color:var(--muted);font-weight:500;font-size:13px}td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
@@ -64,9 +64,10 @@ var pages = map[string]string{
 {{else}}<tr><td colspan="5" class="muted">None yet. Open a provider's model count to add its models.</td></tr>{{end}}</table></div>
 <h2>What <code>auto</code> tries</h2>
 {{if .Auto}}<p class="lead">From the top. When a model does not answer, the next one gets the request. A model that is too small for a request is tried last.{{if .AutoContext}} Agents are told that <code>auto</code> takes {{.AutoContext}} tokens, the smallest known window in the list, so that a conversation fits the others too.{{end}}</p>
+{{if .NoWindow}}<div class="notice warn">Not known: how much {{range $i, $id := .NoWindow}}{{if $i}}, {{end}}<code>{{$id}}</code>{{end}} takes. A long conversation may not fit there when it has to take over. The provider is asked again every few minutes; it leaves out a model that is down. You can write the number in the list above.</div>{{end}}
 <div class="scroll"><table><tr><th class="num">Order</th><th>Model id</th><th>Provider</th><th>State</th><th></th></tr>
 {{range .Auto}}<tr><td class="num">{{.Place}}</td><td><code>{{.ID}}</code></td><td>{{.ProviderID}}</td>
-<td>{{if .Missing}}<span class="bad">not in the list above</span>{{else if .NoKey}}<span class="bad">no key, skipped</span>{{else if .Resting}}<span class="warn">failing, tried last for now</span>{{else}}<span class="muted">ready</span>{{end}}</td>
+<td>{{if .Missing}}<span class="bad">not in the list above</span>{{else if .NoKey}}<span class="bad">no key, skipped</span>{{else if .Resting}}<span class="warn">failing, tried last for now</span>{{else}}<span class="muted">ready</span>{{end}}{{if .NoWindow}}<br><span class="warn">context window unknown</span>{{end}}</td>
 <td>{{if gt .Place 1}}<form class="inline" method="post" action="/auto/up"><input type="hidden" name="id" value="{{.ID}}"><button aria-label="Move {{.ID}} up">Move up</button></form> {{end}}<form class="inline" method="post" action="/auto/remove"><input type="hidden" name="id" value="{{.ID}}"><button aria-label="Take {{.ID}} out of auto">Take out</button></form></td></tr>{{end}}</table></div>
 {{else}}<p class="lead">No order yet, so Sluss picks by its own scoring, which can miss. Add the models in the order they should be tried, usually one per provider.</p>{{end}}
 {{if .Rest}}<form class="add" method="post" action="/auto/add"><label>Add last<select name="id">{{range .Rest}}<option>{{.}}</option>{{end}}</select></label><button class="primary">Add to auto</button></form>{{end}}

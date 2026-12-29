@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/magnusfroste/sluss/internal/providercfg"
 )
@@ -32,14 +33,43 @@ func contextOf(entry map[string]any) int {
 	return 0
 }
 
-// ReadContexts asks the providers for the windows that are not known yet and
-// applies what they say. A window that is already there is never changed.
-func (o *Options) ReadContexts(ctx context.Context) {
-	if o.readContext(ctx, "") {
-		if err := o.reload(ctx); err != nil && o.Logger != nil {
-			o.Logger.Warn("context windows are saved but apply after a restart", "err", err)
+// KeepReadingContexts asks the providers for the windows that are not known,
+// now and then once every interval until ctx ends, and applies what they say:
+// a provider that is down leaves its models out of its list. With every window
+// known it asks nobody. A window that is already there is never changed.
+func (o *Options) KeepReadingContexts(ctx context.Context, every time.Duration) {
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	said := ""
+	for {
+		if o.readContext(ctx, "") {
+			if err := o.reload(ctx); err != nil && o.Logger != nil {
+				o.Logger.Warn("context windows are saved but apply after a restart", "err", err)
+			}
+		}
+		// Said when it changes, not at every round.
+		if unknown := strings.Join(o.unknownContexts(), ", "); unknown != said && o.Logger != nil {
+			if said = unknown; unknown != "" {
+				o.Logger.Warn("context window unknown: agents are not told how much these models take", "models", unknown, "asked_again_every", every.String())
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
 		}
 	}
+}
+
+// unknownContexts lists the models without a window.
+func (o *Options) unknownContexts() (ids []string) {
+	models, _ := o.History.LoadRosterModels()
+	for _, m := range models {
+		if m.ContextTokens == 0 {
+			ids = append(ids, m.ID)
+		}
+	}
+	return ids
 }
 
 // readContext does it for one model, or for all when id is empty, and reports
@@ -60,10 +90,7 @@ func (o *Options) readContext(ctx context.Context, id string) (changed bool) {
 		}
 		served, err := o.fetchServed(ctx, p)
 		if err != nil {
-			if o.Logger != nil {
-				o.Logger.Warn("context windows not read", "provider", p.ID, "err", err)
-			}
-			continue
+			continue // the caller says which windows are missing
 		}
 		window := map[string]int{}
 		for _, s := range served {
@@ -106,7 +133,7 @@ func (o *Options) modelContext(w http.ResponseWriter, r *http.Request) {
 	}
 	notice := id + " takes " + raw + " tokens."
 	if n == 0 {
-		notice = "The provider does not say how much " + id + " takes. Agents will guess."
+		notice = "The provider does not say how much " + id + " takes right now. It is asked again by itself, or write the number."
 		if o.readContext(r.Context(), id) {
 			notice = "The context window of " + id + " is read from the provider."
 		}
