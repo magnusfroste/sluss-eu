@@ -170,6 +170,8 @@ type ModelObject struct {
 	Object  string `json:"object"` // always "model"
 	Created int64  `json:"created"`
 	OwnedBy string `json:"owned_by"`
+	// ContextLength is how many tokens the model takes; left out when unknown.
+	ContextLength int `json:"context_length,omitempty"`
 }
 
 // ModelList is the OpenAI-style GET /v1/models response envelope.

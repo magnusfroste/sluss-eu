@@ -1708,6 +1708,9 @@ func mapProviderError(err error) (status int, code string) {
 		return http.StatusBadGateway, "provider_auth_error"
 	case errors.Is(err, provider.ErrProvider5xx):
 		return http.StatusBadGateway, "provider_5xx"
+	case errors.Is(err, provider.ErrContextTooLong):
+		// OpenAI's own code, which agents look for to shorten the conversation.
+		return http.StatusBadRequest, "context_length_exceeded"
 	case errors.Is(err, provider.ErrProviderBadReq):
 		return http.StatusBadRequest, "provider_bad_request"
 	case errors.Is(err, provider.ErrProviderBadResp):

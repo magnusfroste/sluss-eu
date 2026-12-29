@@ -106,7 +106,7 @@ func (s *Store) LoadRosterModels() ([]providercfg.Model, error) {
 		return nil, nil
 	}
 	rows, err := s.db.Query(`SELECT id, provider_id, provider_model_id, tier,
-			input_micros_per_mtok, output_micros_per_mtok, enabled, compliance_tags, reasoning_capable
+			input_micros_per_mtok, output_micros_per_mtok, enabled, compliance_tags, reasoning_capable, context_tokens
 		FROM roster_models ORDER BY provider_id, id`)
 	if err != nil {
 		return nil, fmt.Errorf("history: load roster models: %w", err)
@@ -118,7 +118,7 @@ func (s *Store) LoadRosterModels() ([]providercfg.Model, error) {
 		var inMicros, outMicros int64
 		var enabled, reasoning int
 		var tags string
-		if err := rows.Scan(&m.ID, &m.ProviderID, &m.ProviderModelID, &m.Tier, &inMicros, &outMicros, &enabled, &tags, &reasoning); err != nil {
+		if err := rows.Scan(&m.ID, &m.ProviderID, &m.ProviderModelID, &m.Tier, &inMicros, &outMicros, &enabled, &tags, &reasoning, &m.ContextTokens); err != nil {
 			return nil, fmt.Errorf("history: scan roster model: %w", err)
 		}
 		m.InputUSDPerMTok = microsToUSDPerMTok(inMicros)
@@ -139,8 +139,8 @@ func (s *Store) UpsertRosterModel(m providercfg.Model) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, err := s.db.Exec(`INSERT INTO roster_models
-			(id, provider_id, provider_model_id, tier, input_micros_per_mtok, output_micros_per_mtok, enabled, compliance_tags, reasoning_capable)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			(id, provider_id, provider_model_id, tier, input_micros_per_mtok, output_micros_per_mtok, enabled, compliance_tags, reasoning_capable, context_tokens)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			provider_id=excluded.provider_id,
 			provider_model_id=excluded.provider_model_id,
@@ -149,14 +149,33 @@ func (s *Store) UpsertRosterModel(m providercfg.Model) error {
 			output_micros_per_mtok=excluded.output_micros_per_mtok,
 			enabled=excluded.enabled,
 			compliance_tags=excluded.compliance_tags,
-			reasoning_capable=excluded.reasoning_capable`,
+			reasoning_capable=excluded.reasoning_capable,
+			context_tokens=excluded.context_tokens`,
 		m.ID, m.ProviderID, m.ProviderModelID, m.Tier,
 		usdPerMTokToMicros(m.InputUSDPerMTok), usdPerMTokToMicros(m.OutputUSDPerMTok), boolToInt(m.Enabled),
-		joinTags(m.ComplianceTags), boolToInt(m.ReasoningCapable))
+		joinTags(m.ComplianceTags), boolToInt(m.ReasoningCapable), m.ContextTokens)
 	if err != nil {
 		return fmt.Errorf("history: upsert roster model %q: %w", m.ID, err)
 	}
 	return nil
+}
+
+// SetRosterModelContext sets one model's context window and nothing else.
+// With onlyUnknown it leaves a window that is already there. It reports
+// whether a row changed.
+func (s *Store) SetRosterModelContext(id string, tokens int, onlyUnknown bool) (bool, error) {
+	if s == nil {
+		return false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.db.Exec(`UPDATE roster_models SET context_tokens = ? WHERE id = ? AND (? = 0 OR context_tokens = 0)`,
+		tokens, id, boolToInt(onlyUnknown))
+	if err != nil {
+		return false, fmt.Errorf("history: set context window of %q: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // DeleteRosterModel removes a model by id.

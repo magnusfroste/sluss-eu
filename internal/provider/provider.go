@@ -5,6 +5,7 @@ package provider
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/magnusfroste/sluss/internal/openai"
@@ -189,4 +190,8 @@ var (
 	ErrModelUnavailable  = errors.New("model_unavailable")
 	ErrProviderBadResp   = errors.New("provider_bad_response")
 	ErrStreamInterrupted = errors.New("stream_interrupted")
+
+	// ErrContextTooLong is a rejected request (ErrProviderBadReq) whose prompt
+	// is longer than the model takes: the one an agent can put right itself.
+	ErrContextTooLong = fmt.Errorf("%w: the prompt is too long", ErrProviderBadReq)
 )

@@ -46,6 +46,8 @@ type Options struct {
 	Version    string
 	// SetAutoOrder applies the order a bare "auto" follows (engine.SetAutoOrder).
 	SetAutoOrder func(modelIDs []string)
+	// AutoContext is the context window auto is listed with (engine.AutoContextWindow).
+	AutoContext func() int
 	// Getenv reads a provider's key from the environment (os.Getenv when nil).
 	Getenv func(string) string
 	// Client fetches a provider's own model list (a 10 s client when nil).
@@ -80,6 +82,7 @@ func Register(mux *http.ServeMux, o Options) {
 	mux.Handle("POST /providers/local", g(o.providerLocal))
 	mux.Handle("GET /providers/served", g(o.servedPage))
 	mux.Handle("POST /models", g(o.modelAdd))
+	mux.Handle("POST /models/context", g(o.modelContext))
 	mux.Handle("POST /models/delete", g(o.modelDelete))
 	mux.Handle("POST /auto/add", g(o.autoAdd))
 	mux.Handle("POST /auto/up", g(o.autoUp))
@@ -213,7 +216,11 @@ func (o *Options) providersPage(w http.ResponseWriter, r *http.Request) {
 			Local: hasTag(p.ComplianceTags, LocalTag), Models: n})
 	}
 	auto, rest := o.autoRows(provs, models)
-	render(w, "providers", map[string]any{"Providers": rows, "Models": models, "Auto": auto, "Rest": rest, "Notice": r.URL.Query().Get("notice")})
+	autoContext := 0
+	if o.AutoContext != nil {
+		autoContext = o.AutoContext()
+	}
+	render(w, "providers", map[string]any{"AutoContext": autoContext, "Providers": rows, "Models": models, "Auto": auto, "Rest": rest, "Notice": r.URL.Query().Get("notice")})
 }
 
 func (o *Options) providerAdd(w http.ResponseWriter, r *http.Request) {
@@ -308,12 +315,13 @@ func (o *Options) servedPage(w http.ResponseWriter, r *http.Request) {
 	served, err := o.fetchServed(r.Context(), *prov)
 	type row struct {
 		ProviderModelID, ID string
+		Context             int
 		Added               bool
 	}
 	var rows []row
 	for _, s := range served {
-		mid := ModelID(prov.ID, s)
-		rows = append(rows, row{ProviderModelID: s, ID: mid, Added: have[mid]})
+		mid := ModelID(prov.ID, s.ID)
+		rows = append(rows, row{ProviderModelID: s.ID, ID: mid, Context: s.Context, Added: have[mid]})
 	}
 	errText := ""
 	if err != nil {
@@ -322,7 +330,7 @@ func (o *Options) servedPage(w http.ResponseWriter, r *http.Request) {
 	render(w, "served", map[string]any{"Provider": prov, "Rows": rows, "Error": errText, "Notice": r.URL.Query().Get("notice")})
 }
 
-func (o *Options) fetchServed(ctx context.Context, p providercfg.Provider) ([]string, error) {
+func (o *Options) fetchServed(ctx context.Context, p providercfg.Provider) ([]servedModel, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.BaseURL+"/models", nil)
@@ -345,20 +353,18 @@ func (o *Options) fetchServed(ctx context.Context, p providercfg.Provider) ([]st
 		return nil, fmt.Errorf("%s/models answered %d", p.BaseURL, resp.StatusCode)
 	}
 	var v struct {
-		Data []struct {
-			ID string `json:"id"`
-		} `json:"data"`
+		Data []map[string]any `json:"data"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&v); err != nil {
 		return nil, fmt.Errorf("the model list could not be read: %w", err)
 	}
-	var out []string
+	var out []servedModel
 	for _, d := range v.Data {
-		if d.ID != "" {
-			out = append(out, d.ID)
+		if id, _ := d["id"].(string); id != "" {
+			out = append(out, servedModel{ID: id, Context: contextOf(d)})
 		}
 	}
-	sort.Strings(out)
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
 }
 
@@ -374,6 +380,7 @@ func (o *Options) modelAdd(w http.ResponseWriter, r *http.Request) {
 		back(w, r, "/providers/served?provider="+url.QueryEscape(pid), "could not save: "+err.Error())
 		return
 	}
+	o.readContext(r.Context(), m.ID)
 	o.afterChange(w, r, "/providers/served?provider="+url.QueryEscape(pid), "Agents can now use "+m.ID+".")
 }
 

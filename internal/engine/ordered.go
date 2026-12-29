@@ -31,6 +31,31 @@ func (e *Engine) AutoOrder() []string {
 	return nil
 }
 
+// AutoContextWindow is what fits every model in the operator's order whose
+// window is known: the smallest one, so a conversation kept inside it can
+// move to any of them. 0 when no window is known or scoring decides.
+func (e *Engine) AutoContextWindow() int {
+	order := e.AutoOrder()
+	if len(order) == 0 || e.Registry == nil {
+		return 0
+	}
+	snap, err := e.Registry.Active()
+	if err != nil {
+		return 0
+	}
+	smallest := 0
+	for _, id := range order {
+		m, ok := snap.Model(id)
+		if !ok || !m.Enabled || m.ContextWindowTokens <= 0 {
+			continue
+		}
+		if smallest == 0 || m.ContextWindowTokens < smallest {
+			smallest = m.ContextWindowTokens
+		}
+	}
+	return smallest
+}
+
 // decideOrdered routes by the operator's list instead of by score. Policy
 // still decides what is allowed. What scoring guesses at (the tier a task
 // needs, what a model can do) is left out: the operator chose the models.
@@ -38,6 +63,10 @@ func (e *Engine) AutoOrder() []string {
 // A provider whose circuit is open goes last rather than away, so it is still
 // tried when nothing else answers. Its past success rate is not looked at: a
 // provider that was down for long would otherwise never be tried again.
+//
+// A model the prompt does not fit goes after those as well. It is not left out,
+// because the size is an estimate, and because its refusal tells the agent that
+// the prompt is too long, which an agent can act on.
 func decideOrdered(
 	order []string,
 	job *router.JobDescriptor,
@@ -48,7 +77,7 @@ func decideOrdered(
 ) (RouteDecision, error) {
 	circuits, _ := health.(circuitSource)
 	res := FilterResult{Excluded: make(map[string]string)}
-	var ready, resting []registry.Model
+	var ready, resting, small []registry.Model
 	for _, id := range order {
 		model, ok := snap.Model(id)
 		if !ok || !model.Enabled {
@@ -63,13 +92,17 @@ func decideOrdered(
 			}
 			continue
 		}
+		if model.ContextWindowTokens > 0 && job.PromptTokensEstimate > model.ContextWindowTokens {
+			small = append(small, model)
+			continue
+		}
 		if circuits != nil && circuits.CircuitOpen(model.ProviderID) {
 			resting = append(resting, model)
 			continue
 		}
 		ready = append(ready, model)
 	}
-	chain := append(ready, resting...)
+	chain := append(append(ready, resting...), small...)
 	if len(chain) == 0 {
 		if res.ResidencyExcluded {
 			return residencyBlock(eval, res)
@@ -90,6 +123,9 @@ func decideOrdered(
 	reasons := append(eval.Explanations, "operator's order for auto: "+strings.Join(ids, " → "))
 	for _, m := range resting {
 		reasons = append(reasons, fmt.Sprintf("%s goes last: provider %s has failed repeatedly", m.ID, m.ProviderID))
+	}
+	for _, m := range small {
+		reasons = append(reasons, fmt.Sprintf("%s goes last: about %d tokens, and it takes %d", m.ID, job.PromptTokensEstimate, m.ContextWindowTokens))
 	}
 	return RouteDecision{
 		RouteID:          routeID(job, primary.ID),

@@ -26,7 +26,7 @@ code{font:13px ui-monospace,SFMono-Regular,Menlo,monospace}.muted{color:var(--mu
 form.inline{display:inline}form.add{display:flex;flex-wrap:wrap;gap:8px;align-items:end}
 label{display:flex;flex-direction:column;font-size:13px;color:var(--muted)}input[type=text],select{font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);min-width:200px}
 button{font:inherit;padding:6px 12px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);cursor:pointer}button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
-.scroll{overflow-x:auto}.key{font:15px ui-monospace,monospace;padding:10px;border:1px solid var(--line);border-radius:6px;word-break:break-all;user-select:all}
+input.tokens{min-width:0;width:100px}.scroll{overflow-x:auto}.key{font:15px ui-monospace,monospace;padding:10px;border:1px solid var(--line);border-radius:6px;word-break:break-all;user-select:all}
 </style></head><body>
 <header><b>Sluss-lite</b><nav>
 <a href="/providers" {{if eq .Title "Providers"}}class="on"{{end}}>Providers</a>
@@ -56,13 +56,14 @@ var pages = map[string]string{
 <label>Key variable<input type="text" name="key_env" placeholder="LITEIT_API_KEY"></label>
 <button class="primary">Add</button></form>
 <h2>Models agents can use</h2>
-<p class="lead">An agent sends the model's id, and gets that model or an error. To get another one when a provider is down, it sends <code>auto</code>.</p>
-<div class="scroll"><table><tr><th>Model id</th><th>Provider</th><th>At the provider</th><th></th></tr>
+<p class="lead">An agent sends the model's id, and gets that model or an error. To get another one when a provider is down, it sends <code>auto</code>. The context window is how many tokens the model takes: agents are told, and shorten a long conversation in time. It is read from the provider. Write another number to change it, or save it empty to read it again.</p>
+<div class="scroll"><table><tr><th>Model id</th><th>Provider</th><th>At the provider</th><th>Context window</th><th></th></tr>
 {{range .Models}}<tr><td><code>{{.ID}}</code></td><td>{{.ProviderID}}</td><td><code>{{.ProviderModelID}}</code></td>
+<td><form class="inline" method="post" action="/models/context"><input type="hidden" name="id" value="{{.ID}}"><input class="tokens" type="text" inputmode="numeric" name="tokens" value="{{if .ContextTokens}}{{.ContextTokens}}{{end}}" placeholder="unknown" aria-label="Context window of {{.ID}}, in tokens"> <button aria-label="Save the context window of {{.ID}}">Save</button></form></td>
 <td><form class="inline" method="post" action="/models/delete"><input type="hidden" name="id" value="{{.ID}}"><button>Remove</button></form></td></tr>
-{{else}}<tr><td colspan="4" class="muted">None yet. Open a provider's model count to add its models.</td></tr>{{end}}</table></div>
+{{else}}<tr><td colspan="5" class="muted">None yet. Open a provider's model count to add its models.</td></tr>{{end}}</table></div>
 <h2>What <code>auto</code> tries</h2>
-{{if .Auto}}<p class="lead">From the top. When a model does not answer, the next one gets the request.</p>
+{{if .Auto}}<p class="lead">From the top. When a model does not answer, the next one gets the request. A model that is too small for a request is tried last.{{if .AutoContext}} Agents are told that <code>auto</code> takes {{.AutoContext}} tokens, the smallest known window in the list, so that a conversation fits the others too.{{end}}</p>
 <div class="scroll"><table><tr><th class="num">Order</th><th>Model id</th><th>Provider</th><th>State</th><th></th></tr>
 {{range .Auto}}<tr><td class="num">{{.Place}}</td><td><code>{{.ID}}</code></td><td>{{.ProviderID}}</td>
 <td>{{if .Missing}}<span class="bad">not in the list above</span>{{else if .NoKey}}<span class="bad">no key, skipped</span>{{else if .Resting}}<span class="warn">failing, tried last for now</span>{{else}}<span class="muted">ready</span>{{end}}</td>
@@ -74,10 +75,10 @@ var pages = map[string]string{
 	"served": `{{template "top" .}}{{with .Data}}
 <h1>{{.Provider.ID}}: its models</h1>
 <p class="lead">What <code>{{.Provider.BaseURL}}/models</code> lists. Add the ones agents may use.</p>
-<div class="scroll"><table><tr><th>At the provider</th><th>Agents send</th><th></th></tr>
-{{$p := .Provider.ID}}{{range .Rows}}<tr><td><code>{{.ProviderModelID}}</code></td><td><code>{{.ID}}</code></td>
+<div class="scroll"><table><tr><th>At the provider</th><th>Agents send</th><th class="num">Context window</th><th></th></tr>
+{{$p := .Provider.ID}}{{range .Rows}}<tr><td><code>{{.ProviderModelID}}</code></td><td><code>{{.ID}}</code></td><td class="num">{{if .Context}}{{.Context}}{{else}}<span class="muted">not given</span>{{end}}</td>
 <td>{{if .Added}}<span class="muted">added</span>{{else}}<form class="inline" method="post" action="/models"><input type="hidden" name="provider_id" value="{{$p}}"><input type="hidden" name="provider_model_id" value="{{.ProviderModelID}}"><button>Add</button></form>{{end}}</td></tr>
-{{else}}<tr><td colspan="3" class="muted">No list from the provider.</td></tr>{{end}}</table></div>
+{{else}}<tr><td colspan="4" class="muted">No list from the provider.</td></tr>{{end}}</table></div>
 <h2>Add by name</h2>
 <form class="add" method="post" action="/models"><input type="hidden" name="provider_id" value="{{.Provider.ID}}">
 <label>Model at the provider<input type="text" name="provider_model_id" required></label><button class="primary">Add</button></form>

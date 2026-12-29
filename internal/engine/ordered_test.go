@@ -125,3 +125,39 @@ func TestAutoOrderStaysInsideThePolicy(t *testing.T) {
 		t.Errorf("no local model in the order: %v, want a policy block", err)
 	}
 }
+
+// A long prompt goes first to a model that takes it. The small one is still
+// tried at the end: the size is an estimate, and its refusal says why.
+func TestAutoOrderTriesATooSmallModelLast(t *testing.T) {
+	def := registry.Definition{RegistryVersion: "test", CreatedAt: time.Now(),
+		Providers: []registry.Provider{{ID: "p", Name: "p", Status: registry.ProviderStatusActive, BaseURL: "http://p/v1"}}}
+	for id, window := range map[string]int{"small": 1000, "big": 9000, "unknown": 0, "off": 10} {
+		def.Models = append(def.Models, registry.Model{ID: id, ProviderID: "p", ProviderModelID: id, Tier: registry.TierBalanced,
+			Enabled: id != "off", Capabilities: registry.Capabilities{Chat: true}, ContextWindowTokens: window})
+	}
+	snap, err := registry.NewSnapshot(def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, _ := registry.NewStore(snap)
+	e := engine.New(store)
+	if got := e.AutoContextWindow(); got != 0 {
+		t.Errorf("window without an order = %d, want 0", got)
+	}
+	e.SetAutoOrder([]string{"off", "small", "big", "unknown"})
+	if got := e.AutoContextWindow(); got != 1000 {
+		t.Errorf("window = %d, want the smallest known of the usable ones, 1000", got)
+	}
+	job := simpleJob(router.TaskSimpleChat, router.RiskLow)
+	for tokens, want := range map[int]string{1000: "small big unknown", 1001: "big unknown small", 9001: "unknown small big"} {
+		job.PromptTokensEstimate = tokens
+		dec, err := e.Decide(job, nil, nil, false)
+		if err != nil || chain(dec) != want {
+			t.Errorf("%d tokens: chain %q err=%v, want %q", tokens, chain(dec), err, want)
+		}
+	}
+	e.SetAutoOrder([]string{"unknown"})
+	if got := e.AutoContextWindow(); got != 0 {
+		t.Errorf("window = %d, want 0 when none is known", got)
+	}
+}
