@@ -63,6 +63,8 @@ type autoRow struct {
 	Place                   int
 	ID, ProviderID          string
 	Missing, NoKey, Resting bool
+	// NoWindow: usable, but nobody knows how much it takes.
+	NoWindow bool
 }
 
 // autoRows is the order as the page shows it, and the models not in it.
@@ -80,7 +82,8 @@ func (o *Options) autoRows(provs []providercfg.Provider, models []providercfg.Mo
 		in[id] = true
 		m, ok := byID[id]
 		rows = append(rows, autoRow{Place: i + 1, ID: id, ProviderID: m.ProviderID, Missing: !ok,
-			NoKey: !keyed[m.ProviderID], Resting: o.Health != nil && o.Health.CircuitOpen(m.ProviderID)})
+			NoWindow: ok && keyed[m.ProviderID] && m.ContextTokens == 0,
+			NoKey:    !keyed[m.ProviderID], Resting: o.Health != nil && o.Health.CircuitOpen(m.ProviderID)})
 	}
 	for _, m := range models {
 		if !in[m.ID] {

@@ -216,11 +216,17 @@ func (o *Options) providersPage(w http.ResponseWriter, r *http.Request) {
 			Local: hasTag(p.ComplianceTags, LocalTag), Models: n})
 	}
 	auto, rest := o.autoRows(provs, models)
+	var noWindow []string
+	for _, a := range auto {
+		if a.NoWindow {
+			noWindow = append(noWindow, a.ID)
+		}
+	}
 	autoContext := 0
 	if o.AutoContext != nil {
 		autoContext = o.AutoContext()
 	}
-	render(w, "providers", map[string]any{"AutoContext": autoContext, "Providers": rows, "Models": models, "Auto": auto, "Rest": rest, "Notice": r.URL.Query().Get("notice")})
+	render(w, "providers", map[string]any{"AutoContext": autoContext, "NoWindow": noWindow, "Providers": rows, "Models": models, "Auto": auto, "Rest": rest, "Notice": r.URL.Query().Get("notice")})
 }
 
 func (o *Options) providerAdd(w http.ResponseWriter, r *http.Request) {

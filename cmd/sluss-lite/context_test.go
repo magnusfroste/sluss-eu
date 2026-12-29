@@ -138,3 +138,61 @@ func TestAgentsAreToldTheContextWindow(t *testing.T) {
 		t.Errorf("cleared with the provider down: %q %v", n, windows(t, h))
 	}
 }
+
+// A model whose machine is down is not in its provider's list. The page warns
+// about it, and the window is read when the model is back.
+func TestAnUnknownWindowIsWarnedAboutAndReadLater(t *testing.T) {
+	hs, err := history.Open(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = hs.Close() })
+	t.Setenv("ROUTER_POLICY_PATH", "")
+	var back atomic.Bool
+	var asked atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		list := `{"id":"big","context_length":1048576}`
+		if back.Load() {
+			list += `,{"id":"glm","context_length":131072}`
+		}
+		_, _ = io.WriteString(w, `{"data":[`+list+`]}`)
+	}))
+	t.Cleanup(srv.Close)
+	defer func(d time.Duration) { contextRetry = d }(contextRetry)
+	contextRetry = 20 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	h, err := newHandler(ctx, hs, testAdminKey, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	post(t, h, "/providers", url.Values{"id": {"p"}, "base_url": {srv.URL + "/v1"}})
+	for _, m := range []string{"big", "glm"} {
+		post(t, h, "/models", url.Values{"provider_id": {"p"}, "provider_model_id": {m}})
+		post(t, h, "/auto/add", url.Values{"id": {"p-" + m}})
+	}
+	const warning = "Not known: how much <code>p-glm</code> takes"
+	page := func() string { return do(h, "GET", "/providers", testAdminKey, "").Body.String() }
+	if p := page(); !strings.Contains(p, warning) || strings.Count(p, "context window unknown") != 1 {
+		t.Error("the page does not warn about p-glm alone")
+	}
+
+	back.Store(true)
+	for end := time.Now().Add(5 * time.Second); windows(t, h)["auto"] != 131072; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("the window was not read when the model came back: %v", windows(t, h))
+		}
+	}
+	if strings.Contains(page(), warning) {
+		t.Error("the warning stays although the window is known")
+	}
+	// Nothing left to ask for, so the provider is left alone.
+	time.Sleep(2 * contextRetry)
+	n := asked.Load()
+	time.Sleep(5 * contextRetry)
+	if got := asked.Load(); got != n {
+		t.Errorf("asked %d more times with every window known", got-n)
+	}
+}

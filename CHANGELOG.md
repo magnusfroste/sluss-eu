@@ -19,6 +19,7 @@ ghcr.io/magnusfroste/sluss-eu:latest   # main, for trying things out
 ### Sluss-lite
 - **You decide what `auto` tries.** The Providers page has a list, *What `auto` tries*: the first model gets the request, and the next one when it does not answer. Without a list, `auto` works as before.
 - **Agents are told how much each model takes.** `GET /v1/models` gives `context_length` for every model whose window is known, so an agent shortens a long conversation in time instead of guessing. Sluss-lite reads the window from the provider's own model list, also for models you added earlier, and you can write another number on the Providers page. `auto` is listed with the smallest known window in its order, so that a conversation also fits the model that takes over.
+- A context window that is not known is asked for again every five minutes, because a provider leaves a model that is down out of its list. Until then the Providers page warns when the model is one `auto` tries, and the log names it.
 - A prompt that is larger than a model in the order takes goes to the others first. The model that is too small is tried last.
 
 ### Routing

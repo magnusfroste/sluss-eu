@@ -50,6 +50,10 @@ import (
 	"github.com/magnusfroste/sluss/internal/tenant"
 )
 
+// contextRetry is how often a provider is asked for a context window that is
+// still unknown.
+var contextRetry = 5 * time.Minute
+
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	if err := run(logger); err != nil {
@@ -187,8 +191,8 @@ func newHandler(ctx context.Context, hs *history.Store, adminKey string, logger 
 	}
 	lite.Register(mux, pages)
 	// Models added before windows were kept, or whose provider was down, get
-	// theirs now. Not waited for: a slow provider must not hold up the start.
-	go pages.ReadContexts(ctx)
+	// theirs now or when it is back. Not waited for: a slow provider must not hold up the start.
+	go pages.KeepReadingContexts(ctx, contextRetry)
 
 	return server.Wrap(mux, logger), nil
 }
