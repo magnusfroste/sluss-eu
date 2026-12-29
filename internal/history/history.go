@@ -69,7 +69,8 @@ CREATE TABLE IF NOT EXISTS roster_models (
 	output_micros_per_mtok INTEGER NOT NULL DEFAULT 0,
 	enabled INTEGER NOT NULL DEFAULT 1,
 	compliance_tags TEXT NOT NULL DEFAULT '',
-	reasoning_capable INTEGER NOT NULL DEFAULT 0
+	reasoning_capable INTEGER NOT NULL DEFAULT 0,
+	context_tokens INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS api_keys (
 	key_id TEXT PRIMARY KEY,
@@ -124,6 +125,7 @@ var migrations = []string{
 	`ALTER TABLE roster_providers ADD COLUMN compliance_tags TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE roster_models ADD COLUMN compliance_tags TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE roster_models ADD COLUMN reasoning_capable INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE roster_models ADD COLUMN context_tokens INTEGER NOT NULL DEFAULT 0`,
 	// Incident evidence (ISSUE-095 follow-up): classification + block code per
 	// request row — types/codes only, never content.
 	`ALTER TABLE requests ADD COLUMN sensitivity TEXT NOT NULL DEFAULT ''`,

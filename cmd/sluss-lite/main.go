@@ -180,11 +180,15 @@ func newHandler(ctx context.Context, hs *history.Store, adminKey string, logger 
 		Retention:       ret,
 		KeyManager:      keyManager,
 	})
-	lite.Register(mux, lite.Options{
+	pages := lite.Options{
 		Logger: logger, AdminKey: adminKey, History: hs, KeyManager: keyManager,
 		Health: healthTracker, Reloader: reloader, Version: buildinfo.Release(),
-		SetAutoOrder: eng.SetAutoOrder,
-	})
+		SetAutoOrder: eng.SetAutoOrder, AutoContext: eng.AutoContextWindow,
+	}
+	lite.Register(mux, pages)
+	// Models added before windows were kept, or whose provider was down, get
+	// theirs now. Not waited for: a slow provider must not hold up the start.
+	go pages.ReadContexts(ctx)
 
 	return server.Wrap(mux, logger), nil
 }

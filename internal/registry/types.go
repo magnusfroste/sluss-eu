@@ -89,12 +89,13 @@ type Provider struct {
 }
 
 type Model struct {
-	ID                  string
-	ProviderID          string
-	ProviderModelID     string
-	Tier                Tier
-	Capabilities        Capabilities
-	Cost                CostMetadata
+	ID              string
+	ProviderID      string
+	ProviderModelID string
+	Tier            Tier
+	Capabilities    Capabilities
+	Cost            CostMetadata
+	// ContextWindowTokens is 0 when the window is not known.
 	ContextWindowTokens int
 	Enabled             bool
 	Latency             LatencyMetadata

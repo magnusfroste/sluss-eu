@@ -53,6 +53,10 @@ type Model struct {
 	// ReasoningCapable: the model has a switchable thinking mode the router
 	// controls per request (enable_thinking on/off by task). See registry.Model.
 	ReasoningCapable bool `json:"reasoning_capable,omitempty"`
+	// ContextTokens is how many tokens the model takes in one request; 0 when
+	// nobody has said. GET /v1/models passes it on, so an agent knows when to
+	// shorten a long conversation.
+	ContextTokens int `json:"context_tokens,omitempty"`
 }
 
 // ParseTags parses a comma-separated compliance-tag string (admin form input)
@@ -239,11 +243,15 @@ func RegistryEntries(providers []Provider, models []Model) ([]registry.Provider,
 		rm, isBuiltin := templates[m.ID]
 		if !isBuiltin {
 			rm = registry.Model{
-				Capabilities:        registry.Capabilities{Chat: true, Streaming: true, ToolCalls: true, JSONSchema: true},
-				ContextWindowTokens: 128000,
-				Latency:             registry.LatencyMetadata{P50FirstTokenMS: 600, P95FirstTokenMS: 1600},
-				QualityScores:       tierQuality(m.Tier),
+				Capabilities:  registry.Capabilities{Chat: true, Streaming: true, ToolCalls: true, JSONSchema: true},
+				Latency:       registry.LatencyMetadata{P50FirstTokenMS: 600, P95FirstTokenMS: 1600},
+				QualityScores: tierQuality(m.Tier),
 			}
+		}
+		// A seed's window belongs to the seed's model: a built-in id pointed at
+		// another model has an unknown window (0), never a guessed one.
+		if m.ContextTokens > 0 || rm.ProviderModelID != m.ProviderModelID {
+			rm.ContextWindowTokens = m.ContextTokens
 		}
 		rm.ID = m.ID
 		rm.ProviderID = m.ProviderID

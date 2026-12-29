@@ -188,3 +188,24 @@ func TestRegistryEntriesBuiltinMetadataPreserved(t *testing.T) {
 		t.Errorf("built-in rich metadata lost: %+v", models[0].Capabilities)
 	}
 }
+
+func TestRegistryEntriesNeverGuessAContextWindow(t *testing.T) {
+	seed := SeedModels()[0]
+	other := seed
+	other.ProviderModelID = "org/another-model"
+	set := other
+	set.ContextTokens = 131072
+	for name, c := range map[string]struct {
+		m    Model
+		want int
+	}{
+		"seed":                      {seed, 128000},
+		"seed id, another model":    {other, 0},
+		"seed id, window written":   {set, 131072},
+		"own model, window unknown": {Model{ID: "x", ProviderID: "p", ProviderModelID: "x", Tier: "balanced"}, 0},
+	} {
+		if _, got := RegistryEntries(nil, []Model{c.m}); got[0].ContextWindowTokens != c.want {
+			t.Errorf("%s: window %d, want %d", name, got[0].ContextWindowTokens, c.want)
+		}
+	}
+}

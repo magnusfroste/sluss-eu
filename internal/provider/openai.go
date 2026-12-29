@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -330,7 +331,13 @@ func endsWithAPIVersion(path string) bool {
 }
 
 func mapOpenAIStatus(status int, body io.Reader) error {
-	envelope := decodeErrorEnvelope(body)
+	raw, _ := io.ReadAll(io.LimitReader(body, 64<<10))
+	if status == http.StatusBadRequest || status == http.StatusRequestEntityTooLarge || status == http.StatusUnprocessableEntity {
+		if err := contextTooLong(string(raw)); err != nil {
+			return err
+		}
+	}
+	envelope := decodeErrorEnvelope(bytes.NewReader(raw))
 	if isModelUnavailable(envelope) || status == http.StatusNotFound {
 		return fmt.Errorf("%w: provider status %d", ErrModelUnavailable, status)
 	}
@@ -347,6 +354,25 @@ func mapOpenAIStatus(status int, body io.Reader) error {
 	default:
 		return fmt.Errorf("%w: provider status %d", ErrProviderBadResp, status)
 	}
+}
+
+var (
+	contextTooLongRE = regexp.MustCompile(`(?i)context_(length|window)_exceeded|contextwindowexceeded|maximum context length|max_model_len|prompt is too long|exceeds? the (model's )?(maximum )?context`)
+	contextLimitRE   = regexp.MustCompile(`(?i)(?:maximum context length (?:is|of)|tokens >) *(\d{4,9})\b`)
+)
+
+// contextTooLong recognises a provider's "too long" in its error body, or
+// returns nil. Servers word it differently and send the code in different
+// types, so the text is searched. Only the limit is passed on, in the words
+// OpenAI uses: the rest of a provider's error can quote the prompt.
+func contextTooLong(body string) error {
+	if !contextTooLongRE.MatchString(body) {
+		return nil
+	}
+	if m := contextLimitRE.FindStringSubmatch(body); m != nil {
+		return fmt.Errorf("%w: maximum context length is %s tokens", ErrContextTooLong, m[1])
+	}
+	return ErrContextTooLong
 }
 
 func decodeErrorEnvelope(body io.Reader) openai.ErrorEnvelope {

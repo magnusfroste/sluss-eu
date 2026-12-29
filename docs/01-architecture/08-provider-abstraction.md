@@ -56,6 +56,7 @@ Interna feltyper:
 | `provider_auth_error` | Fel API key eller provider auth |
 | `provider_5xx` | Providerfel |
 | `provider_bad_request` | Requestformat fel för provider |
+| `context_length_exceeded` | Prompten är längre än modellen tar; en sorts `provider_bad_request` |
 | `model_unavailable` | Modell saknas eller disabled |
 | `stream_interrupted` | Stream bröts |
 
