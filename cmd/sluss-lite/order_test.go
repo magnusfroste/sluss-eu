@@ -99,7 +99,7 @@ func TestAutoFollowsTheOrderOnThePage(t *testing.T) {
 	// A provider that is removed leaves the order too.
 	post(t, h, "/providers/delete", url.Values{"id": {"two"}})
 	post(t, h, "/auto/remove", url.Values{"id": {"one-m1"}})
-	page := do(h, "GET", "/providers", testAdminKey, "").Body.String()
+	page := do(h, "GET", "/models", testAdminKey, "").Body.String()
 	if strings.Contains(page, "two-m1") || !strings.Contains(page, `aria-label="Take three-m1 out of auto"`) || !strings.Contains(page, "<option>one-m1</option>") {
 		t.Errorf("the page does not show the order three-m1 alone with one-m1 to add")
 	}

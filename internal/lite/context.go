@@ -118,25 +118,25 @@ func (o *Options) modelContext(w http.ResponseWriter, r *http.Request) {
 	if raw != "" {
 		var err error
 		if n, err = strconv.Atoi(raw); err != nil || n < 1 || n > maxContext {
-			back(w, r, "/providers", "the context window is a number of tokens, such as 131072")
+			back(w, r, "/models", "the context window is a number of tokens, such as 131072")
 			return
 		}
 	}
 	found, err := o.History.SetRosterModelContext(id, n, false)
 	switch {
 	case err != nil:
-		back(w, r, "/providers", "could not save: "+err.Error())
+		back(w, r, "/models", "could not save: "+err.Error())
 		return
 	case !found:
-		back(w, r, "/providers", "no model "+id)
+		back(w, r, "/models", "no model "+id)
 		return
 	}
-	notice := id + " takes " + raw + " tokens."
+	notice := id + " takes " + group(int64(n)) + " tokens."
 	if n == 0 {
 		notice = "The provider does not say how much " + id + " takes right now. It is asked again by itself, or write the number."
 		if o.readContext(r.Context(), id) {
 			notice = "The context window of " + id + " is read from the provider."
 		}
 	}
-	o.afterChange(w, r, "/providers", notice)
+	o.afterChange(w, r, "/models", notice)
 }

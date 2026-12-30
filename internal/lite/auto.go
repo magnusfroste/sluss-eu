@@ -101,7 +101,7 @@ func (o *Options) autoAdd(w http.ResponseWriter, r *http.Request) {
 		known = known || m.ID == id
 	}
 	if !known {
-		back(w, r, "/providers", "no model "+id)
+		back(w, r, "/models", "no model "+id)
 		return
 	}
 	o.changeAuto(w, r, append(without(LoadAutoOrder(o.History), id), id), id+" added last to auto.")
@@ -117,7 +117,7 @@ func (o *Options) autoUp(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	back(w, r, "/providers", id+" cannot move up")
+	back(w, r, "/models", id+" cannot move up")
 }
 
 func (o *Options) autoRemove(w http.ResponseWriter, r *http.Request) {
@@ -129,5 +129,5 @@ func (o *Options) changeAuto(w http.ResponseWriter, r *http.Request, ids []strin
 	if err := o.saveAuto(ids); err != nil {
 		notice = "could not save: " + err.Error()
 	}
-	back(w, r, "/providers", notice)
+	back(w, r, "/models", notice)
 }

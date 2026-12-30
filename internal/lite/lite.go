@@ -1,5 +1,5 @@
-// Package lite is Sluss-lite's own surface: four plain pages (providers,
-// keys, usage, health) and the key API, behind one admin key. It is mounted
+// Package lite is Sluss-lite's own surface: four plain pages (models,
+// providers, keys, usage) and the key API, behind one admin key. It is mounted
 // beside server.RegisterAPI by cmd/sluss-lite, and holds none of the console:
 // no sign-in, no users, no policy or compliance pages, no audit export, no
 // chat.
@@ -74,8 +74,12 @@ func Register(mux *http.ServeMux, o Options) {
 	g := func(h http.HandlerFunc) http.Handler { return adminOnly(o.AdminKey, h) }
 
 	mux.Handle("GET /{$}", g(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "/providers", http.StatusSeeOther)
+		http.Redirect(w, r, "/models", http.StatusSeeOther)
 	}))
+	// The icon holds nothing secret, and a browser may ask for it without the key.
+	mux.HandleFunc("GET /favicon.svg", server.FaviconHandler())
+	mux.HandleFunc("GET /favicon.ico", server.FaviconICOHandler())
+	mux.Handle("GET /models", g(o.modelsPage))
 	mux.Handle("GET /providers", g(o.providersPage))
 	mux.Handle("POST /providers", g(o.providerAdd))
 	mux.Handle("POST /providers/delete", g(o.providerDelete))
@@ -91,7 +95,10 @@ func Register(mux *http.ServeMux, o Options) {
 	mux.Handle("POST /keys", g(o.keyMint))
 	mux.Handle("POST /keys/revoke", g(o.keyRevoke))
 	mux.Handle("GET /usage", g(o.usagePage))
-	mux.Handle("GET /health", g(o.healthPage))
+	// Health was a page of its own; Providers shows it now.
+	mux.Handle("GET /health", g(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/providers", http.StatusSeeOther)
+	}))
 
 	// The key API, at the same paths as full Sluss, so a host that binds
 	// guests to a gateway talks to either the same way.
@@ -193,40 +200,67 @@ func (o *Options) reload(ctx context.Context) error {
 	return err
 }
 
-func (o *Options) providersPage(w http.ResponseWriter, r *http.Request) {
+// modelsPage is the first page: what auto uses, and the models agents may name.
+func (o *Options) modelsPage(w http.ResponseWriter, r *http.Request) {
 	provs, _ := o.History.LoadRosterProviders()
 	models, _ := o.History.LoadRosterModels()
 	provs = providercfg.SortByID(provs)
 	sort.Slice(models, func(i, j int) bool { return models[i].ID < models[j].ID })
-	type provRow struct {
-		providercfg.Provider
-		KeyPresent bool
-		Local      bool
-		Models     int
-	}
-	var rows []provRow
-	for _, p := range provs {
-		n := 0
-		for _, m := range models {
-			if m.ProviderID == p.ID {
-				n++
-			}
-		}
-		rows = append(rows, provRow{Provider: p, KeyPresent: p.KeyEnv == "" || o.getenv(p.KeyEnv) != "",
-			Local: hasTag(p.ComplianceTags, LocalTag), Models: n})
-	}
 	auto, rest := o.autoRows(provs, models)
+	place := map[string]int{}
 	var noWindow []string
 	for _, a := range auto {
+		place[a.ID] = a.Place
 		if a.NoWindow {
 			noWindow = append(noWindow, a.ID)
 		}
+	}
+	type modelRow struct {
+		providercfg.Model
+		Place int // in auto; 0 when it is not there
+	}
+	var rows []modelRow
+	for _, m := range models {
+		rows = append(rows, modelRow{Model: m, Place: place[m.ID]})
 	}
 	autoContext := 0
 	if o.AutoContext != nil {
 		autoContext = o.AutoContext()
 	}
-	render(w, "providers", map[string]any{"AutoContext": autoContext, "NoWindow": noWindow, "Providers": rows, "Models": models, "Auto": auto, "Rest": rest, "Notice": r.URL.Query().Get("notice")})
+	o.render(w, "models", map[string]any{"AutoContext": autoContext, "NoWindow": noWindow, "Providers": provs,
+		"Models": rows, "Auto": auto, "Rest": rest, "Notice": r.URL.Query().Get("notice")})
+}
+
+// providersPage lists the connections, each with its state.
+func (o *Options) providersPage(w http.ResponseWriter, r *http.Request) {
+	provs, _ := o.History.LoadRosterProviders()
+	models, _ := o.History.LoadRosterModels()
+	scores := map[string]float64{}
+	if o.Health != nil {
+		scores = o.Health.Providers()
+	}
+	type provRow struct {
+		providercfg.Provider
+		KeyPresent, Local, Resting bool
+		Success                    float64 // share of recent requests that worked
+		Models                     int
+	}
+	var rows []provRow
+	for _, p := range providercfg.SortByID(provs) {
+		row := provRow{Provider: p, KeyPresent: p.KeyEnv == "" || o.getenv(p.KeyEnv) != "",
+			Local: hasTag(p.ComplianceTags, LocalTag), Success: 1,
+			Resting: o.Health != nil && o.Health.CircuitOpen(p.ID)}
+		if h, seen := scores[p.ID]; seen {
+			row.Success = h
+		}
+		for _, m := range models {
+			if m.ProviderID == p.ID {
+				row.Models++
+			}
+		}
+		rows = append(rows, row)
+	}
+	o.render(w, "providers", map[string]any{"Providers": rows, "Notice": r.URL.Query().Get("notice")})
 }
 
 func (o *Options) providerAdd(w http.ResponseWriter, r *http.Request) {
@@ -333,7 +367,7 @@ func (o *Options) servedPage(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		errText = err.Error()
 	}
-	render(w, "served", map[string]any{"Provider": prov, "Rows": rows, "Error": errText, "Notice": r.URL.Query().Get("notice")})
+	o.render(w, "served", map[string]any{"Provider": prov, "Rows": rows, "Error": errText, "Notice": r.URL.Query().Get("notice")})
 }
 
 func (o *Options) fetchServed(ctx context.Context, p providercfg.Provider) ([]servedModel, error) {
@@ -393,11 +427,11 @@ func (o *Options) modelAdd(w http.ResponseWriter, r *http.Request) {
 func (o *Options) modelDelete(w http.ResponseWriter, r *http.Request) {
 	id := r.FormValue("id")
 	if err := o.History.DeleteRosterModel(id); err != nil {
-		back(w, r, "/providers", "could not delete: "+err.Error())
+		back(w, r, "/models", "could not delete: "+err.Error())
 		return
 	}
 	_ = o.dropFromAuto(id)
-	o.afterChange(w, r, "/providers", "Model "+id+" removed.")
+	o.afterChange(w, r, "/models", "Model "+id+" removed.")
 }
 
 // afterChange applies a roster change live, then goes to next.
@@ -410,12 +444,29 @@ func (o *Options) afterChange(w http.ResponseWriter, r *http.Request, next, noti
 
 func (o *Options) keysPage(w http.ResponseWriter, r *http.Request) {
 	keys, err := o.KeyManager.List()
-	sort.Slice(keys, func(i, j int) bool { return keys[i].CreatedAt.After(keys[j].CreatedAt) })
+	last := map[string]time.Time{}
+	for _, t := range o.History.TenantsSince(time.Time{}) {
+		last[t.TenantID] = t.LastActivity
+	}
+	type keyRow struct {
+		history.APIKey
+		LastActivity time.Time // the guest's, with any of its keys
+	}
+	var active, revoked []keyRow
+	for _, k := range keys {
+		if k.Revoked() {
+			revoked = append(revoked, keyRow{APIKey: k})
+		} else {
+			active = append(active, keyRow{APIKey: k, LastActivity: last[k.TenantID]})
+		}
+	}
+	sort.SliceStable(active, func(i, j int) bool { return active[i].TenantID < active[j].TenantID })
+	sort.SliceStable(revoked, func(i, j int) bool { return revoked[i].RevokedAt.After(revoked[j].RevokedAt) })
 	errText := ""
 	if err != nil {
 		errText = err.Error()
 	}
-	render(w, "keys", map[string]any{"Keys": keys, "Error": errText, "Notice": r.URL.Query().Get("notice")})
+	o.render(w, "keys", map[string]any{"Active": active, "Revoked": revoked, "Error": errText, "Notice": r.URL.Query().Get("notice")})
 }
 
 // keyMint gives a guest a key. The guest's name is the tenant, which is what
@@ -431,7 +482,7 @@ func (o *Options) keyMint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	render(w, "minted", map[string]any{"Key": plaintext, "Rec": rec})
+	o.render(w, "minted", map[string]any{"Key": plaintext, "Rec": rec})
 }
 
 func (o *Options) keyRevoke(w http.ResponseWriter, r *http.Request) {
@@ -447,37 +498,39 @@ func (o *Options) keyRevoke(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (o *Options) usagePage(w http.ResponseWriter, r *http.Request) {
-	render(w, "usage", map[string]any{
-		"Tenants": o.History.ByTenant(),
-		"Models":  o.History.ByModel(),
-		"Total":   o.History.TotalRequests(),
-	})
-}
+// usagePeriods are the choices on the Usage page; the first is the default,
+// and no days means all of the history.
+var usagePeriods = []struct {
+	Key, Name string
+	Days      int
+}{{"7d", "7 days", 7}, {"24h", "24 hours", 1}, {"all", "All", 0}}
 
-func (o *Options) healthPage(w http.ResponseWriter, r *http.Request) {
-	provs, _ := o.History.LoadRosterProviders()
-	models, _ := o.History.LoadRosterModels()
-	type row struct {
-		ID          string
-		Health      float64
-		CircuitOpen bool
-		KeyPresent  bool
-	}
-	var rows []row
-	scores := map[string]float64{}
-	if o.Health != nil {
-		scores = o.Health.Providers()
-	}
-	for _, p := range providercfg.SortByID(provs) {
-		h, seen := scores[p.ID]
-		if !seen {
-			h = 1
+func (o *Options) usagePage(w http.ResponseWriter, r *http.Request) {
+	period := usagePeriods[0]
+	for _, p := range usagePeriods {
+		if p.Key == r.URL.Query().Get("period") {
+			period = p
 		}
-		open := o.Health != nil && o.Health.CircuitOpen(p.ID)
-		rows = append(rows, row{ID: p.ID, Health: h, CircuitOpen: open, KeyPresent: p.KeyEnv == "" || o.getenv(p.KeyEnv) != ""})
 	}
-	render(w, "health", map[string]any{"Version": o.Version, "Providers": rows, "Models": len(models), "Requests": o.History.TotalRequests()})
+	var since time.Time
+	if period.Days > 0 {
+		since = time.Now().AddDate(0, 0, -period.Days)
+	}
+	guests, models := o.History.TenantsSince(since), o.History.ByModelSince(since)
+	var sum history.TenantUse
+	var topGuest, topModel int64
+	for _, g := range guests {
+		sum.Requests += g.Requests
+		sum.InputTokens += g.InputTokens
+		sum.OutputTokens += g.OutputTokens
+		sum.CostUSD += g.CostUSD
+		topGuest = max(topGuest, g.Requests)
+	}
+	for _, m := range models {
+		topModel = max(topModel, m.Requests)
+	}
+	o.render(w, "usage", map[string]any{"Periods": usagePeriods, "Period": period.Key, "Guests": guests, "Models": models,
+		"Sum": sum, "TopGuest": topGuest, "TopModel": topModel})
 }
 
 func hasTag(tags []string, t string) bool {

@@ -124,8 +124,8 @@ func TestAgentsAreToldTheContextWindow(t *testing.T) {
 	if n := set("nope", "5"); !strings.Contains(n, "no model") {
 		t.Errorf("unknown model: %q", n)
 	}
-	page := do(h, "GET", "/providers", testAdminKey, "").Body.String()
-	if !strings.Contains(page, `name="tokens" value="64000"`) || !strings.Contains(page, "takes 64000 tokens") {
+	page := do(h, "GET", "/models", testAdminKey, "").Body.String()
+	if !strings.Contains(page, `name="tokens" value="64000"`) || !strings.Contains(page, "takes 64,000 tokens") {
 		t.Error("the page does not show the window of the model and of auto")
 	}
 
@@ -174,7 +174,7 @@ func TestAnUnknownWindowIsWarnedAboutAndReadLater(t *testing.T) {
 		post(t, h, "/auto/add", url.Values{"id": {"p-" + m}})
 	}
 	const warning = "Not known: how much <code>p-glm</code> takes"
-	page := func() string { return do(h, "GET", "/providers", testAdminKey, "").Body.String() }
+	page := func() string { return do(h, "GET", "/models", testAdminKey, "").Body.String() }
 	if p := page(); !strings.Contains(p, warning) || strings.Count(p, "context window unknown") != 1 {
 		t.Error("the page does not warn about p-glm alone")
 	}

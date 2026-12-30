@@ -427,6 +427,47 @@ func (s *Store) ByTenant() []spend.TenantRow {
 	return out
 }
 
+// TenantUse is one tenant's use in a period.
+type TenantUse struct {
+	TenantID     string
+	Requests     int64
+	InputTokens  int64
+	OutputTokens int64
+	CostUSD      float64
+	LastActivity time.Time
+}
+
+// TenantsSince aggregates non-blocked requests per tenant from t on, the
+// busiest first. A zero time means all of the history.
+func (s *Store) TenantsSince(t time.Time) []TenantUse {
+	if s == nil {
+		return nil
+	}
+	from := ""
+	if !t.IsZero() {
+		from = t.UTC().Format(time.RFC3339Nano)
+	}
+	rows, err := s.db.Query(`SELECT tenant_id, COUNT(*), COALESCE(SUM(input_tokens),0),
+			COALESCE(SUM(output_tokens),0), COALESCE(SUM(cost_usd),0), MAX(time)
+		FROM requests WHERE blocked = 0 AND time >= ?
+		GROUP BY tenant_id ORDER BY COUNT(*) DESC, tenant_id`, from)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []TenantUse
+	for rows.Next() {
+		var r TenantUse
+		var last string
+		if err := rows.Scan(&r.TenantID, &r.Requests, &r.InputTokens, &r.OutputTokens, &r.CostUSD, &last); err != nil {
+			continue
+		}
+		r.LastActivity = parseTime(last)
+		out = append(out, r)
+	}
+	return out
+}
+
 // TenantUsage summarizes a tenant's realized activity from the durable request
 // log — the "has this prospect tested?" signal for agent-driven follow-up.
 type TenantUsage struct {
