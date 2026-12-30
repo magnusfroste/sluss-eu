@@ -5,6 +5,7 @@ package server
 // so there is one source of truth and no external asset to fetch.
 
 import (
+	"html/template"
 	"net/http"
 
 	"github.com/magnusfroste/sluss/internal/buildinfo"
@@ -34,6 +35,11 @@ const brandLogoSVG = `<svg width="18" height="18" viewBox="0 0 32 32" aria-hidde
 // cached icon (the favicon is served with a 24h max-age).
 var faviconLinks = `<link rel="icon" type="image/svg+xml" href="/favicon.svg?v=` + buildinfo.Short() + `">` +
 	`<link rel="apple-touch-icon" href="/favicon.svg?v=` + buildinfo.Short() + `">`
+
+// Logo and FaviconLinks give the same mark to pages outside this package
+// (Sluss-lite).
+func Logo() template.HTML         { return template.HTML(brandLogoSVG) }
+func FaviconLinks() template.HTML { return template.HTML(faviconLinks) }
 
 // FaviconHandler serves the shield SVG favicon (long-cached, immutable-ish).
 func FaviconHandler() http.HandlerFunc {

@@ -187,7 +187,7 @@ func TestGuestKeyMintedOverTheAPI(t *testing.T) {
 	if rec := do(h, "POST", "/v1/chat/completions", minted.Key, chat("fake-m1")); rec.Code != 200 {
 		t.Fatalf("guest chat = %d %s", rec.Code, rec.Body)
 	}
-	for _, p := range []string{"/providers", "/keys", "/usage", "/health", "/router/keys/data"} {
+	for _, p := range []string{"/models", "/providers", "/keys", "/usage", "/health", "/router/keys/data"} {
 		if rec := do(h, "GET", p, minted.Key, ""); rec.Code != 401 {
 			t.Errorf("guest key on %s = %d, want 401", p, rec.Code)
 		}
@@ -207,7 +207,7 @@ func TestGuestKeyMintedOverTheAPI(t *testing.T) {
 // password), and a change from another site is refused.
 func TestPagesBehindTheAdminKey(t *testing.T) {
 	h, _ := newTestLite(t)
-	for _, p := range []string{"/providers", "/keys", "/usage", "/health", "/providers/served?provider=fake"} {
+	for _, p := range []string{"/models", "/providers", "/keys", "/usage", "/providers/served?provider=fake"} {
 		req := httptest.NewRequest("GET", p, nil)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
